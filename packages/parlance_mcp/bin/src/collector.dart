@@ -7,8 +7,9 @@ import 'package:parlance_mcp/io.dart';
 Future<void> runCollector(List<String> args) async {
   final parser = ArgParser()
     ..addOption(
-      'socket',
-      help: 'Local agent Unix socket in a private directory.',
+      'mcp-port',
+      defaultsTo: '$defaultMcpPort',
+      help: 'Loopback HTTP port for agents.',
     )
     ..addOption(
       'bind',
@@ -28,9 +29,8 @@ Future<void> runCollector(List<String> args) async {
       stdout.writeln(parser.usage);
       return;
     }
-    final path = parsed.option('socket');
-    if (path == null || path.isEmpty || parsed.rest.isNotEmpty) {
-      throw const FormatException('Expected --socket <path>');
+    if (parsed.rest.isNotEmpty) {
+      throw const FormatException('Unexpected arguments');
     }
     int port(String key) {
       final n = int.tryParse(parsed.option(key)!);
@@ -41,7 +41,10 @@ Future<void> runCollector(List<String> args) async {
     }
 
     collector = Collector(
-      socket: path,
+      token: await localMcpToken(
+        Directory('${Platform.environment['HOME']!}/.parlance'),
+      ),
+      mcpPort: port('mcp-port'),
       bind: parsed.option('bind')!,
       port: port('port'),
     );
@@ -60,7 +63,7 @@ Future<void> runCollector(List<String> args) async {
   try {
     await collector.start();
     stderr.writeln(
-      'parlance-mcp: ${Uri(scheme: 'ws', host: collector.bind, port: collector.boundPort)}, MCP ${collector.agents.path}',
+      'parlance-mcp: ${Uri(scheme: 'ws', host: collector.bind, port: collector.boundPort)}, MCP ${collector.agents.endpoint}',
     );
     await stopped.future;
     await collector.stop();

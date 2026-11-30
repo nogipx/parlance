@@ -16,30 +16,12 @@ import 'package:parlance_mcp/io.dart';
 import 'fixture.dart';
 
 final class _Agent {
-  _Agent(this.socket)
-    : lines = StreamIterator(
-        utf8.decoder.bind(socket).transform(const LineSplitter()),
-      );
-  final Socket socket;
-  final StreamIterator<String> lines;
-  int next = 0;
-
-  Future<Map<String, dynamic>> request(String method, [Object? params]) async {
-    final id = ++next;
-    socket.writeln(
-      jsonEncode({
-        'jsonrpc': '2.0',
-        'method': method,
-        'id': id,
-        'params': ?params,
-      }),
-    );
-    while (await lines.moveNext()) {
-      final reply = jsonDecode(lines.current) as Map<String, dynamic>;
-      if (reply['id'] == id) return reply;
-    }
-    throw StateError('agent socket closed');
-  }
+  _Agent(this.client);
+  final McpHttpClient client;
+  Future<Map<String, dynamic>> request(
+    String method, [
+    Map<String, Object?>? params,
+  ]) => client.request(method, params);
 
   Future<String> call(
     String name, [
@@ -55,10 +37,7 @@ final class _Agent {
   Future<List<Map<String, dynamic>>> hosts() async =>
       (jsonDecode(await call('hosts')) as List).cast<Map<String, dynamic>>();
 
-  Future<void> close() async {
-    socket.destroy();
-    await lines.cancel();
-  }
+  Future<void> close() => client.close();
 }
 
 Future<void> _until(Future<bool> Function() check) async {
@@ -75,25 +54,30 @@ void main() {
     () async {
       final dir = await Directory.systemTemp.createTemp('console');
       addTearDown(() => dir.delete(recursive: true));
-      final path = '${dir.path}/local.sock';
-      final owner = await LocalCollector.open(path, port: 0);
-      final peer = await LocalCollector.open(path, port: 0);
+      final owner = await LocalCollector.open(dir, port: 0, mcpPort: 0);
+      final peer = await LocalCollector.open(
+        dir,
+        port: 0,
+        mcpPort: owner.client.endpoint.port,
+      );
       await peer.close();
-      final first = _Agent(owner.socket);
-      expect(await first.hosts(), isEmpty);
+      expect(await _Agent(owner.client).hosts(), isEmpty);
       await owner.close();
-      expect(await FileSystemEntity.type(path), FileSystemEntityType.notFound);
+      expect(await dir.list().map((f) => f.uri.pathSegments.last).toList(), [
+        'mcp-token',
+      ]);
     },
   );
 
   test(
     'host reconnects to a restarted collector without a new adapter',
     () async {
-      final dir = Directory.systemTemp.createTempSync('pmcp');
-      addTearDown(() => dir.deleteSync(recursive: true));
-      final path = '${dir.path}/agent.sock';
-      Collector make(int port) =>
-          Collector(socket: path, bind: '127.0.0.1', port: port);
+      Collector make(int port) => Collector(
+        token: 'test-token',
+        mcpPort: 0,
+        bind: '127.0.0.1',
+        port: port,
+      );
       final first = make(0);
       await first.start();
       final port = first.boundPort;
@@ -129,10 +113,7 @@ void main() {
       addTearDown(adapter.close);
       Future<Map<String, dynamic>> waitForHost(String message) async {
         final agent = _Agent(
-          await Socket.connect(
-            InternetAddress(path, type: InternetAddressType.unix),
-            0,
-          ),
+          McpHttpClient(running!.agents.endpoint, 'test-token'),
         );
         try {
           await _until(() async => (await agent.hosts()).isNotEmpty);
@@ -163,17 +144,16 @@ void main() {
   test(
     'replayed batches across sockets add only previously unseen records; v1 hosts still register',
     () async {
-      final dir = await Directory.systemTemp.createTemp('pmcp');
-      addTearDown(() => dir.delete(recursive: true));
-      final path = '${dir.path}/agent.sock';
-      final collector = Collector(socket: path, bind: '127.0.0.1', port: 0);
+      final collector = Collector(
+        token: 'test-token',
+        mcpPort: 0,
+        bind: '127.0.0.1',
+        port: 0,
+      );
       await collector.start();
       addTearDown(collector.stop);
       final client = _Agent(
-        await Socket.connect(
-          InternetAddress(path, type: InternetAddressType.unix),
-          0,
-        ),
+        McpHttpClient(collector.agents.endpoint, 'test-token'),
       );
       addTearDown(client.close);
       final f = Fixture();
@@ -236,19 +216,19 @@ void main() {
   );
 
   test('one agent reads independent hosts and retained log streams', () async {
-    final dir = Directory.systemTemp.createTempSync('pmcp');
-    addTearDown(() => dir.deleteSync(recursive: true));
-    final path = '${dir.path}/agent.sock';
-    final collector = Collector(socket: path, bind: '127.0.0.1', port: 0);
+    final collector = Collector(
+      token: 'test-token',
+      mcpPort: 0,
+      bind: '127.0.0.1',
+      port: 0,
+    );
     await collector.start();
     addTearDown(collector.stop);
 
     Future<_Agent> connectAgent() async {
-      final socket = await Socket.connect(
-        InternetAddress(path, type: InternetAddressType.unix),
-        0,
+      final client = _Agent(
+        McpHttpClient(collector.agents.endpoint, 'test-token'),
       );
-      final client = _Agent(socket);
       addTearDown(client.close);
       return client;
     }

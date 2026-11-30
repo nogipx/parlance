@@ -128,6 +128,17 @@ final class McpSession {
     );
   }
 
+  /// HTTP delivers parsed requests to [handle]. Only asynchronous
+  /// notifications go through [output].
+  McpSession.http({
+    required this.output,
+    required this.tools,
+    this.name = 'parlance',
+    this.version = '0.4.0',
+    this.instructions,
+    this.log,
+  });
+
   /// Writes one line (no newline in it) to the client.
   final void Function(String line) output;
 
@@ -157,7 +168,7 @@ final class McpSession {
   /// The single MCP protocol version this server implements.
   static const protocolVersion = '2025-06-18';
 
-  late final StreamSubscription<String> _sub;
+  StreamSubscription<String>? _sub;
   final Completer<void> _done = Completer();
 
   /// Ends when the client goes.
@@ -265,7 +276,7 @@ final class McpSession {
 
   /// Stops reading; the client is not told.
   Future<void> close() async {
-    await _sub.cancel();
+    await _sub?.cancel();
     _end();
   }
 }

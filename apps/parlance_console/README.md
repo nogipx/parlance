@@ -1,16 +1,20 @@
 # Parlance Console
 
-Open **Parlance Console.command** on macOS or run it from this directory:
+Double-click **parlance_console.app** in Finder. Console starts the collector or connects to one that is already running. Devices send diagnostics to `ws://127.0.0.1:9500`. Agents connect using Streamable HTTP at `http://127.0.0.1:9501/mcp` with an `Authorization: Bearer <token>` header. The first launch creates the token in `~/.parlance/mcp-token` with owner-only permissions. The HTTP endpoint is local to the Mac even when Wi-Fi is enabled. Closing the window stops a collector that this instance started.
+
+To build and open the macOS app from this checkout:
 
 ```sh
 "./Parlance Console.command"
 ```
 
-The launcher uses the workspace Flutter SDK through FVM to build the native window. It connects to the collector at `~/.parlance/mcp.sock`. When there is no collector it starts the one in `parlance_mcp` on `ws://127.0.0.1:9500`. Other local agents can connect using `nc -U "$HOME/.parlance/mcp.sock"`. Closing the launcher’s window stops its own collector. A collector already running (for example through Rhyolite’s LAN proxy) keeps serving its other clients.
+The script uses the workspace Flutter SDK through FVM. The built app can be moved to Applications and opened there.
 
-Open **Wi-Fi**, enable **Accept devices over Wi-Fi**, then copy the address for your phone into its collector settings. Use the same local network as the Mac. The launcher saves the setting and starts the listeners again next time. Switching it off or closing the launcher disconnects Wi-Fi clients. Android uses WebSocket on port 9444. For iPhone, install `mkcert` on the Mac, install `rootCA.pem` from `mkcert -CAROOT` on the phone and enable full trust in Certificate Trust Settings. The launcher creates the TLS certificate for the current LAN address and serves WSS on port 9443. The local MCP socket stays private.
+Open **Wi-Fi**, enable **Accept devices over Wi-Fi**, then copy the address for your phone into its collector settings. Use the same local network as the Mac. Console saves the setting and starts its listeners again next time. Switching it off or closing Console disconnects its Wi-Fi clients. Android uses WebSocket on port 9444. For iPhone, install `mkcert` on the Mac, install `rootCA.pem` from `mkcert -CAROOT` on the phone and enable full trust in Certificate Trust Settings. The iPhone endpoint uses WSS on port 9443.
 
-Select a device under **Logs** to follow its latest 200 records, pause updates or filter by minimum level and trace ID. **Inspector** shows the selected host’s states, facts and commands. Select a word to read it, explain a change, inspect its recent facts or invoke a command when the host permits it. **Journal** opens recorded files. Opening the macOS app directly or running the web build opens the offline journal viewer.
+On first use with an iPhone, run the certificate command shown in **Wi-Fi** on the Mac, then toggle Wi-Fi off and on in Console. The command creates a certificate and private key for the Mac’s current LAN address in `~/.parlance`. Repeat if the address changes or the certificate expires. Console uses these files on subsequent launches.
+
+Select a device under **Logs** to follow its latest 200 records, pause updates or filter by minimum level and trace ID. **Inspector** shows the selected host’s states, facts and commands. Select a word to read it, explain a change, inspect its recent facts or invoke a command when the host permits it. **Journal** opens recorded files. The web build opens the offline journal viewer.
 
 **Journal → Live** follows the selected host about once per second. Pause the
 feed to inspect a conversation, then resume from the same cursor. The console

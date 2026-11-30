@@ -2,11 +2,12 @@ import 'dart:io';
 
 import 'package:parlance_mcp/io.dart';
 
-/// The native launcher owns the listeners, certificates and saved preference.
+/// Wi-Fi listeners and the user's saved preference for this console.
 final class ConsoleWifi {
-  ConsoleWifi(this.directory);
+  ConsoleWifi(this.directory, {this.canIssueCertificate = true});
 
   final Directory directory;
+  final bool canIssueCertificate;
   File get _preference => File('${directory.path}/console-wifi-enabled');
   CollectorLan? _lan;
   bool _enabled = false;
@@ -64,23 +65,36 @@ final class ConsoleWifi {
     final interfaces = RegExp(r'Hardware Port: (.+)\nDevice: (\S+)')
         .allMatches(ports.stdout as String)
         .toList();
+    final active = await NetworkInterface.list(type: InternetAddressType.IPv4);
     for (final port in [
       ...interfaces.where((p) => p[1] == 'Wi-Fi'),
       ...interfaces.where((p) => p[1] != 'Wi-Fi' && p[1]!.contains('Ethernet')),
     ]) {
-      final result = await Process.run('/usr/sbin/ipconfig', [
-        'getifaddr',
-        port[2]!,
-      ]);
-      final address = InternetAddress.tryParse(result.stdout.toString().trim());
-      if (address != null && address.type == InternetAddressType.IPv4) {
-        return address;
+      for (final interface in active) {
+        if (interface.name == port[2] && interface.addresses.isNotEmpty) {
+          return interface.addresses.first;
+        }
       }
     }
     throw StateError('Connect the Mac to Wi-Fi or Ethernet and try again.');
   }
 
   Future<SecurityContext> _certificate(String ip) async {
+    final certName = 'wifi-$ip.pem';
+    final keyName = 'wifi-$ip-key.pem';
+    final certFile = File('${directory.path}/$certName');
+    final keyFile = File('${directory.path}/$keyName');
+    if (await certFile.exists() && await keyFile.exists()) {
+      return SecurityContext()
+        ..useCertificateChain(certFile.path)
+        ..usePrivateKey(keyFile.path);
+    }
+    if (!canIssueCertificate) {
+      throw StateError(
+        'Run this on the Mac, then turn Wi-Fi off and on:\n'
+        'cd ~/.parlance && mkcert -cert-file $certName -key-file $keyName $ip',
+      );
+    }
     final temp = await directory.createTemp('wifi-tls-');
     try {
       final certificate = '${temp.path}/cert.pem';

@@ -24,9 +24,7 @@ class _WifiDialogState extends State<WifiDialog> {
   Future<void> _update([bool? enabled]) async {
     setState(() => _busy = true);
     try {
-      final result = await widget.client.request('console/wifi', {
-        'enabled': ?enabled,
-      });
+      final result = await widget.client.wifi(enabled);
       if (!mounted) return;
       setState(() {
         _enabled = result['enabled'] as bool;

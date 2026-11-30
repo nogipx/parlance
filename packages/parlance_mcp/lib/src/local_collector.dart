@@ -1,49 +1,69 @@
 import 'dart:io';
 
 import 'collector.dart';
+import 'http_client.dart';
+import 'http_server.dart';
+import 'mcp_access.dart';
 
-/// A local MCP connection, optionally owning the collector it started.
+/// Reuses a local collector or owns the one started for this window.
 final class LocalCollector {
-  LocalCollector._(this.socket, this._owned);
-
-  /// MCP stdio framing over the collector's private Unix socket.
-  final Socket socket;
+  LocalCollector._(this.client, this._owned);
+  final McpHttpClient client;
   final Collector? _owned;
 
-  /// Reuse a running service or start one on loopback. The socket parent must exist.
-  static Future<LocalCollector> open(String path, {int port = 9500}) async {
-    final address = InternetAddress(path, type: InternetAddressType.unix);
-    Future<Socket> connect() =>
-        Socket.connect(address, 0, timeout: const Duration(seconds: 2));
-    try {
-      return LocalCollector._(await connect(), null);
-    } on SocketException {
-      if (await FileSystemEntity.type(path, followLinks: false) !=
-          FileSystemEntityType.notFound) {
+  static Future<LocalCollector> open(
+    Directory directory, {
+    int port = 9500,
+    int mcpPort = defaultMcpPort,
+  }) async {
+    final token = await localMcpToken(directory);
+    Future<McpHttpClient> connect(int port) async {
+      final client = McpHttpClient(Uri.http('127.0.0.1:$port', '/mcp'), token);
+      try {
+        await client.initialize();
+        return client;
+      } catch (_) {
+        await client.close();
         rethrow;
       }
     }
-    final collector = Collector(socket: path, bind: '127.0.0.1', port: port);
+
+    if (mcpPort != 0) {
+      try {
+        return LocalCollector._(await connect(mcpPort), null);
+      } on SocketException {
+        // No agent listener yet.
+      }
+    }
+    final owner = Collector(
+      token: token,
+      bind: '127.0.0.1',
+      port: port,
+      mcpPort: mcpPort,
+    );
     try {
-      await collector.start();
-      return LocalCollector._(await connect(), collector);
+      await owner.start();
+      return LocalCollector._(await connect(owner.agents.endpoint.port), owner);
     } catch (error, stack) {
-      await collector.stop();
-      // A concurrent launcher can have bound TCP just before binding its socket.
-      for (var i = 0; i < 10; i++) {
-        try {
-          return LocalCollector._(await connect(), null);
-        } on SocketException {
-          await Future<void>.delayed(const Duration(milliseconds: 50));
+      await owner.stop();
+      if (mcpPort != 0 && error is SocketException) {
+        for (var i = 0; i < 10; i++) {
+          try {
+            return LocalCollector._(await connect(mcpPort), null);
+          } on SocketException {
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          }
         }
       }
       Error.throwWithStackTrace(error, stack);
     }
   }
 
-  /// Detach and stop only a collector started by this connection.
   Future<void> close() async {
-    socket.destroy();
-    await _owned?.stop();
+    try {
+      await client.close();
+    } finally {
+      await _owned?.stop();
+    }
   }
 }

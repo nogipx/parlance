@@ -10,9 +10,7 @@ import 'package:parlance_console/src/viewer.dart';
 void main() {
   testWidgets('live logs, pause and read-only host inspection', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1100, 750));
-    final input = StreamController<String>();
-    final output = StringBuffer();
-    final client = ConsoleClient(input.stream, output);
+    final client = _TestClient();
     final viewer = Viewer();
     var message = 'first edit';
     var sharingJournal = false;
@@ -30,12 +28,9 @@ void main() {
     Future<void> respond() async {
       for (var round = 0; round < 8; round++) {
         await tester.pump();
-        final lines = output.toString().trim();
-        output.clear();
-        if (lines.isEmpty) continue;
-        for (final line in lines.split('\n')) {
-          final request = jsonDecode(line) as Map<String, dynamic>;
-          if (request['id'] == null) continue;
+        for (final entry in client.pending.toList()) {
+          client.pending.remove(entry);
+          final request = entry.request;
           Object? result;
           switch (request['method']) {
             case 'console/wifi':
@@ -136,13 +131,7 @@ void main() {
             default:
               fail('unexpected request');
           }
-          input.add(
-            jsonEncode({
-              'jsonrpc': '2.0',
-              'id': request['id'],
-              'result': result,
-            }),
-          );
+          entry.reply.complete(result as Map<String, dynamic>);
         }
       }
     }
@@ -203,7 +192,30 @@ void main() {
     expect(find.text('notes/run'), findsOneWidget);
     expect(find.byTooltip('Pause journal'), findsOneWidget);
     await tester.binding.setSurfaceSize(null);
-    addTearDown(input.close);
     addTearDown(viewer.dispose);
   });
+}
+
+final class _TestClient extends ConsoleClient {
+  final pending =
+      <
+        ({Map<String, dynamic> request, Completer<Map<String, dynamic>> reply})
+      >[];
+  @override
+  int get catalogRevision => 0;
+  @override
+  Future<void> initialize() async {}
+  @override
+  Future<Map<String, dynamic>> request(
+    String method, [
+    Map<String, Object?>? params,
+  ]) {
+    final reply = Completer<Map<String, dynamic>>();
+    pending.add((request: {'method': method, 'params': ?params}, reply: reply));
+    return reply.future;
+  }
+
+  @override
+  Future<Map<String, dynamic>> wifi([bool? enabled]) =>
+      request('console/wifi', {'enabled': ?enabled});
 }

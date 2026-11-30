@@ -9,23 +9,19 @@ curated [MCP](https://modelcontextprotocol.io) tools, so an agent reads what
 is so, calls commands and hears facts like any other part.
 
 Apps connect to the collector over WebSocket. An agent connects once to the
-collector's local MCP socket to inspect any connected app.
+collector's local MCP HTTP endpoint to inspect any connected app.
 
 ## Collect logs and inspect live hosts
 
-Install and start the collector on macOS or Linux:
+Open Parlance Console on macOS, or start the collector from this package checkout on macOS or Linux:
 
 ```sh
-dart pub global activate parlance_mcp
-mkdir -p -m 700 "$HOME/.parlance"
-parlance-mcp --socket "$HOME/.parlance/mcp.sock"
+dart run bin/parlance_mcp.dart
 ```
 
-Configure the agent's stdio MCP command once as `nc -U /absolute/path/to/.parlance/mcp.sock`.
-Desktop tools can import `package:parlance_mcp/io.dart` and use
-`LocalCollector.open(socketPath)` to attach to the same service or start it
-on loopback. Its `socket` speaks the same MCP protocol. Calling `close()`
-stops the service only when this connection started it.
+Set your agent's MCP URL to `http://127.0.0.1:9501/mcp` and use the contents of `~/.parlance/mcp-token` as its bearer token. The collector creates the credential on first use. Agent requests use Streamable HTTP. Connected agents receive tool-list changes through SSE as hosts join or leave. The `--mcp-port` option changes the loopback port independently of Wi-Fi and the device listener.
+
+Desktop tools can use `LocalCollector.open(directory)` from `package:parlance_mcp/io.dart` to attach or start a collector. Its `client` sends MCP requests over HTTP. Calling `close()` stops the service only when this connection started it.
 The collector stays running when an agent exits. Both Parlance hosts and
 existing `rpc_dart_log` clients use `ws://127.0.0.1:9500` by default.
 Use `--port` to change it. For a phone on a trusted network, set

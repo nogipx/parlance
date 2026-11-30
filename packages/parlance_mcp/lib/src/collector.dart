@@ -12,14 +12,19 @@ import 'log_tools.dart';
 import 'log_ingress.dart';
 import 'journal_feed.dart';
 import 'collector_protocol.dart';
-import 'socket_server.dart';
+import 'http_server.dart';
 
 /// One process owns the log buffer and connected hosts across agent sessions.
 final class Collector {
-  Collector({required String socket, required this.bind, required this.port}) {
-    agents = McpSocketServer(
-      path: socket,
-      replaceExisting: false,
+  Collector({
+    required String token,
+    int mcpPort = defaultMcpPort,
+    required this.bind,
+    required this.port,
+  }) {
+    agents = McpHttpServer(
+      port: mcpPort,
+      token: token,
       tools: _tools,
       instructions:
           'List hosts for their tool prefixes and device labels. '
@@ -32,7 +37,7 @@ final class Collector {
   final _logSessions = <int, LogCollectorSession>{};
   final _logCursors = <(String, String), int>{};
   final _buffer = LogCollectorMcpBuffer();
-  late final McpSocketServer agents;
+  late final McpHttpServer agents;
   HttpServer? _hosts;
   bool _servingAgents = false;
   bool _stopping = false;
