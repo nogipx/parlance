@@ -20,8 +20,9 @@ final class DescriptorRemoved extends CatalogChange {
 
 /// The host changed an exact word's effective access policy.
 final class AccessChanged extends CatalogChange {
-  const AccessChanged(this.word);
+  const AccessChanged(this.word, {this.participant});
   final String word;
+  final Principal? participant;
 }
 
 /// The only write handle of a state: the registry's own, or a remote

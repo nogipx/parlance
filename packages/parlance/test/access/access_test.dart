@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:parlance/app.dart';
 import 'package:parlance/testing.dart';
 import 'package:parlance/tools.dart';
+import 'package:parlance/src/registry/registry.dart' show RawRegistry;
 import 'package:rpc_dart/rpc_dart.dart';
 import 'package:parlance/src/remote/contract.dart'
     show WireFeedRequest, WireFeedItem;
@@ -58,6 +59,120 @@ void main() {
         tearDown(() async {
           await host.dispose();
         });
+
+        test(
+          'participant may use only the granted address and interaction',
+          () async {
+            final allowed = {
+              at('add'): WordRole.command,
+              at('current'): WordRole.command,
+            };
+            host.setParticipantAccess(f.ann, allowed: allowed);
+            allowed.clear();
+            await host.settle();
+            final facts = <int>[];
+            final sub = client.changed.payloads.listen(
+              (e) => facts.add(e.value),
+            );
+            addTearDown(sub.cancel);
+            expect(await client.add(amount: 2), 4);
+            expect(client.value.value, isNull);
+            expect(await reader.raw.fetch(at('value').toString()), isEmpty);
+            expect(await client.changed.recent(5), isEmpty);
+            expect(facts, isEmpty);
+            expect(
+              await reader.raw.call(at('current').toString(), {}),
+              refused,
+            );
+            expect(
+              await reader.raw
+                  .ofOwner('panel')
+                  .call(at('current').toString(), {}),
+              refused,
+            );
+            await expectLater(client.samples().toList(), throwsA(revoked));
+            await expectLater(client.sum(Stream.value(1)), throwsA(revoked));
+            await expectLater(
+              client.scale(Stream.value(1)).toList(),
+              throwsA(revoked),
+            );
+            final words = (await reader.targets(
+              vocabulary: 'counter',
+            )).single.vocabularies.single.words;
+            for (final w in words) {
+              expect(
+                w.status,
+                w.address == at('add')
+                    ? const WordReady()
+                    : const WordNotPermitted(),
+              );
+            }
+            host.setAccess(
+              address: at('add'),
+              access: const WordAccess(callers: denied),
+            );
+            expect(
+              await reader.raw.call(at('add').toString(), {'amount': 3}),
+              refused,
+            );
+            expect(counter.value.value, 4);
+            host.clearAccess(address: at('add'));
+            host.setParticipantAccess(f.ann, allowed: {});
+            expect(
+              await reader.raw.ofOwner('panel').call(at('add').toString(), {
+                'amount': 3,
+              }),
+              refused,
+            );
+            host.clearParticipantAccess(f.ann);
+            await host.settle();
+            expect(await client.current(), 4);
+            expect(client.value.value, 4);
+          },
+        );
+
+        test(
+          'revocation drops queued values only for the restricted reader',
+          () async {
+            final other = f.ICounterClient(
+              participant: host.participant(f.personal),
+              target: f.work,
+            );
+            final mine = <int?>[], theirs = <int?>[], facts = <int>[];
+            final a = client.value.changes.listen(mine.add);
+            final b = other.changed.payloads.listen((e) => theirs.add(e.value));
+            final c = client.changed.payloads.listen((e) => facts.add(e.value));
+            await host.settle();
+            a.pause();
+            b.pause();
+            c.pause();
+            counter.value.set(70);
+            counter.announce('pending', 70);
+            await host.settle();
+            host.setParticipantAccess(f.ann, allowed: {});
+            counter.value.set(80);
+            await host.settle();
+            host.setParticipantAccess(
+              f.ann,
+              allowed: {
+                at('value'): WordRole.state,
+                at('changed'): WordRole.fact,
+              },
+            );
+            await host.settle();
+            a.resume();
+            b.resume();
+            c.resume();
+            await host.settle();
+            expect(mine, isNot(contains(70)));
+            expect(mine.last, 80);
+            expect(theirs, contains(70));
+            expect(facts, isEmpty);
+            await a.cancel();
+            await b.cancel();
+            await c.cancel();
+          },
+        );
 
         test(
           'host overrides and clearing affect calls, catalogs and discovery',
@@ -380,6 +495,75 @@ void main() {
   );
 
   test(
+    'a policy precedes joins and publications and targets exact instances',
+    () async {
+      final host = TestHost();
+      addTearDown(host.dispose);
+      host.setParticipantAccess(f.bare, allowed: {at('value'): WordRole.state});
+      final reader = await host.join(
+        f.bare,
+        vocabularies: [f.CounterVocabulary.definition],
+        access: const WordAccess(callers: Callers.anyone),
+      );
+      await reader.attach([f.Counting(5)]);
+      for (final target in [f.work, f.personal]) {
+        host.participant(
+          target,
+          owners: [f.Counting(3)],
+          access: const WordAccess(callers: Callers.anyone),
+        );
+      }
+      await host.settle();
+      final own = f.ICounterClient(participant: reader, target: f.bare);
+      final granted = f.ICounterClient(participant: reader, target: f.work);
+      final other = f.ICounterClient(participant: reader, target: f.personal);
+      expect(await own.add(amount: 2), 7);
+      expect((await reader.raw.fetch(at('value').toString())).values, [3]);
+      expect(granted.status(f.CounterCommand.add), const WordNotPermitted());
+      expect(other.status(f.CounterState.value), const WordNotPermitted());
+      await reader.dispose();
+      final rejoined = await host.join(f.bare);
+      expect(
+        await rejoined.raw.fetch(
+          WordAddress(f.personal, 'counter.value').toString(),
+        ),
+        isEmpty,
+      );
+      expect((await rejoined.raw.fetch(at('value').toString())).values, [3]);
+    },
+  );
+
+  test('changing a guest policy closes its active stream', () async {
+    final host = TestHost();
+    addTearDown(host.dispose);
+    final source = StreamController<int>();
+    addTearDown(source.close);
+    final owner = host.participant(
+      f.work,
+      vocabularies: [f.CounterVocabulary.definition],
+    );
+    GeneratedWords.own(
+      owner,
+    ).serverStream(f.CounterServerStream.samples).serve((_) => source.stream);
+    host.setParticipantAccess(
+      f.ann,
+      allowed: {at('samples'): WordRole.serverStream},
+    );
+    final reader = await host.join(f.ann);
+    final client = f.ICounterClient(participant: reader, target: f.work);
+    final result = expectLater(
+      client.samples(),
+      emitsInOrder([1, emitsError(revoked), emitsDone]),
+    );
+    await host.settle();
+    source.add(1);
+    await host.settle();
+    host.setParticipantAccess(f.ann, allowed: {});
+    await result;
+    expect(host.registry.activeStreams, isEmpty);
+  });
+
+  test(
     'host can widen an explicit declaration and clearing restores it',
     () async {
       final host = Host();
@@ -527,19 +711,33 @@ void main() {
       );
     }
   }
-  test(
-    'host policy survives a consumer reconnect and restores the current state',
-    () async {
-      final host = Host();
+  group('consumer reconnect', () {
+    late Host host;
+    late f.Counting counter;
+    late f.Counting other;
+    late IRemoteParticipant p;
+    late RpcClientConnection connection;
+    late List<RpcPeerEndpoint> endpoints;
+    late Completer<void> reconnect;
+
+    setUp(() async {
+      host = Host();
       addTearDown(host.dispose);
+      counter = f.Counting(2);
+      other = f.Counting(3);
       host.participant(
         f.work,
-        owners: [f.Counting(2)],
+        owners: [counter],
         access: const WordAccess(callers: Callers.anyone),
       );
-      final endpoints = <RpcPeerEndpoint>[];
-      final reconnect = Completer<void>();
-      final connection = RpcClientConnection(
+      host.participant(
+        f.personal,
+        owners: [other],
+        access: const WordAccess(callers: Callers.anyone),
+      );
+      endpoints = [];
+      reconnect = Completer<void>();
+      connection = RpcClientConnection(
         transportFactory: (_) async {
           if (endpoints.isNotEmpty) await reconnect.future;
           final (client, server) = RpcChannelTransport.pair();
@@ -558,23 +756,35 @@ void main() {
           await e.close();
         }
       });
-      final p = await Host.join(connection);
+      p = await Host.join(connection);
       addTearDown(p.dispose);
-      final c = f.ICounterClient(participant: p, target: f.work);
-      await p.settle();
-      expect(c.value.value, 2);
+    });
+
+    Future<void> disconnect() async {
       final offline = connection.state.firstWhere((s) => s is! RpcClientOnline);
       await endpoints.first.close();
       await offline;
-      host.setAccess(
-        address: at('value'),
-        access: const WordAccess(readers: denied),
-      );
+    }
+
+    Future<void> resume() async {
       reconnect.complete();
       for (var i = 0; i < 200 && (endpoints.length < 2 || !p.raw.synced); i++) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
       await p.settle();
+      expect(p.raw.synced, isTrue);
+    }
+
+    test('host policy survives and restores the current state', () async {
+      final c = f.ICounterClient(participant: p, target: f.work);
+      await p.settle();
+      expect(c.value.value, 2);
+      await disconnect();
+      host.setAccess(
+        address: at('value'),
+        access: const WordAccess(readers: denied),
+      );
+      await resume();
       expect(c.status(f.CounterState.value), const WordNotPermitted());
       expect(c.value.value, isNull);
       host.clearAccess(address: at('value'));
@@ -582,12 +792,244 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 5));
       }
       expect(c.value.value, 2);
+    });
+
+    test(
+      'a reader exception keeps its retained facts when its kind regains access',
+      () async {
+        final client = f.ICounterClient(participant: p, target: f.work);
+        final heard = <int>[];
+        final sub = client.changed.payloads.listen((e) => heard.add(e.value));
+        addTearDown(sub.cancel);
+        await p.settle();
+        await disconnect();
+        counter.announce('before', 1);
+        host.setAccess(
+          address: at('changed'),
+          access: const WordAccess(
+            readers: Callers({'user': Access.deny, 'user/ann': Access.warn}),
+          ),
+        );
+        counter.announce('during', 2);
+        host.clearAccess(address: at('changed'));
+        counter.announce('after', 3);
+        await resume();
+        expect(heard, [1, 2, 3]);
+      },
+    );
+
+    for (final participantPolicy in [false, true]) {
+      test(
+        'reconnect refreshes only the regranted state (participant policy: $participantPolicy)',
+        () async {
+          final client = f.ICounterClient(participant: p, target: f.work);
+          final states = <int?>[], facts = <int>[];
+          final sub = client.value.changes.listen(states.add);
+          final heard = client.changed.payloads.listen(
+            (e) => facts.add(e.value),
+          );
+          addTearDown(sub.cancel);
+          addTearDown(heard.cancel);
+          await p.settle();
+          await disconnect();
+          if (participantPolicy) {
+            host.setParticipantAccess(
+              f.ann,
+              allowed: {at('changed'): WordRole.fact},
+            );
+          } else {
+            host.setAccess(
+              address: at('value'),
+              access: const WordAccess(readers: denied),
+            );
+          }
+          counter.value.set(70);
+          counter.value.set(71);
+          counter.announce('continuous', 9);
+          if (participantPolicy) {
+            host.clearParticipantAccess(f.ann);
+          } else {
+            host.clearAccess(address: at('value'));
+          }
+          counter.value.set(8);
+          await resume();
+          counter.value.set(10);
+          await p.settle();
+          expect(states.whereType<int>().toList(), [2, 8, 10]);
+          expect(facts, [9]);
+        },
+      );
+
+      test(
+        'fact delivery resumes after its grant (participant policy: $participantPolicy)',
+        () async {
+          final client = f.ICounterClient(participant: p, target: f.work);
+          final otherClient = f.ICounterClient(
+            participant: p,
+            target: f.personal,
+          );
+          final heard = <int>[], uninterrupted = <int>[];
+          final sub = client.changed.payloads.listen((e) => heard.add(e.value));
+          final otherSub = otherClient.changed.payloads.listen(
+            (e) => uninterrupted.add(e.value),
+          );
+          addTearDown(sub.cancel);
+          addTearDown(otherSub.cancel);
+          await p.settle();
+          await disconnect();
+          counter.announce('pending', 1);
+          final otherFact = WordAddress(f.personal, 'counter.changed');
+          if (participantPolicy) {
+            host.setParticipantAccess(
+              f.ann,
+              allowed: {otherFact: WordRole.fact},
+            );
+          } else {
+            host.setAccess(
+              address: at('changed'),
+              access: const WordAccess(readers: denied),
+            );
+          }
+          counter.announce('hidden', 2);
+          other.announce('uninterrupted', 20);
+          if (participantPolicy) {
+            host.clearParticipantAccess(f.ann);
+          } else {
+            host.clearAccess(address: at('changed'));
+          }
+          counter.announce('retained', 3);
+          await resume();
+          counter.announce('live', 4);
+          await p.settle();
+          expect(heard, [3, 4]);
+          expect(uninterrupted, [20]);
+        },
+      );
+    }
+  });
+  test(
+    'temporary readers and access history are released on a running host',
+    () async {
+      const limits = HostLimits(retainTicks: 4, retainBytes: 512);
+      final host = Host(limits: limits);
+      addTearDown(host.dispose);
+      final counter = f.Counting(2);
+      host.participant(
+        f.work,
+        owners: [counter],
+        access: const WordAccess(callers: Callers.anyone),
+      );
+      final registry = host.registry;
+      final cursor = registry.seq;
+      for (var i = 0; i < 200; i++) {
+        final guest = Principal('guest', 'id$i');
+        final p = host.participant(guest);
+        host.setParticipantAccess(guest, allowed: {});
+        host.clearParticipantAccess(guest);
+        p.dispose();
+      }
+      final retained = registry.accessHistoryUsage;
+      expect(retained.readers, 1);
+      expect(retained.changes, inInclusiveRange(1, limits.retainTicks));
+      expect(retained.bytes, inInclusiveRange(1, limits.retainBytes));
+      expect(registry.seq, cursor);
+      expect(registry.readGrantsSince(f.ann, cursor), isNull);
+      final (_, transport) = RpcChannelTransport.memoryPair();
+      final endpoint = RpcPeerEndpoint(transport: transport);
+      addTearDown(endpoint.close);
+      final session = host.serve(f.ann, endpoint) as RemoteSession;
+      Future<Snapshot> resume() async {
+        final item = await session
+            .onFeed(WireFeedRequest(epoch: registry.epoch, since: cursor))
+            .firstWhere((i) => i.kind == 'snapshot');
+        return Snapshot.fromJson(item.json);
+      }
+
+      expect((await resume()).factsLost, isFalse);
+      counter.value.set(80);
+      expect(registry.canResumeFeed(registry.epoch, cursor), isTrue);
+      final recovery = await resume();
+      expect(recovery.factsLost, isTrue);
+      expect(recovery.states[at('value').toString()], {null: 80});
+      session.dispose();
+      for (var i = 0; i < limits.retainTicks + 2; i++) {
+        counter.value.set(100 + i);
+      }
+      expect(registry.accessHistoryUsage, (readers: 1, changes: 0, bytes: 0));
+      host.setAccess(
+        address: at('value'),
+        access: WordAccess(
+          readers: Callers({
+            for (var i = 0; i < 128; i++) 'guest/id$i': Access.allow,
+          }),
+        ),
+      );
+      host.clearAccess(address: at('value'));
+      expect(registry.accessHistoryUsage, (
+        readers: 1,
+        changes: 0,
+        bytes: 0,
+      ), reason: 'one oversized reader policy must also fit the byte limit');
+    },
+  );
+  test(
+    'a resumed keyed state replaces its keys without replaying old changes',
+    () async {
+      final host = Host();
+      addTearDown(host.dispose);
+      final counter = f.Counting(1);
+      host.participant(
+        f.work,
+        owners: [counter],
+        access: const WordAccess(callers: Callers.anyone),
+      );
+      final registry = host.registry;
+      final cursor = registry.seq;
+      final item = at('item');
+      host.setAccess(
+        address: item,
+        access: const WordAccess(readers: denied),
+      );
+      counter.item.set('temporary', 40);
+      counter.item.remove('temporary');
+      counter.item.remove('same-id');
+      counter.item.set('current', 41);
+      host.clearAccess(address: item);
+      counter.item.set('current', 42);
+      final (_, transport) = RpcChannelTransport.memoryPair();
+      final endpoint = RpcPeerEndpoint(transport: transport);
+      addTearDown(endpoint.close);
+      final session = host.serve(f.ann, endpoint) as RemoteSession;
+      final items = <WireFeedItem>[];
+      final sub = session
+          .onFeed(WireFeedRequest(epoch: registry.epoch, since: cursor))
+          .listen(items.add);
+      addTearDown(sub.cancel);
+      await pumpEventQueue();
+      final refreshed = items
+          .singleWhere((i) => i.kind == 'values')
+          .json['states'];
+      expect(refreshed, {
+        item.toString(): [
+          {'key': 'current', 'value': 42},
+        ],
+      });
+      expect(items.where((i) => i.kind == 'snapshot'), isEmpty);
+      counter.item.set('current', 43);
+      await pumpEventQueue();
+      final changes = items
+          .where((i) => i.kind == 'tick')
+          .expand((i) => Tick.fromJson(i.json).changes)
+          .where((c) => c.state == item.toString());
+      expect(changes.map((c) => (c.key, c.previous, c.value)), [
+        ('current', 42, 43),
+      ]);
     },
   );
   test(
     'a paused host feed drops revoked payloads even after permission returns',
     () async {
-      final host = Host();
+      final host = Host(limits: HostLimits.light);
       addTearDown(host.dispose);
       final counter = f.Counting(2);
       host.participant(
@@ -617,7 +1059,6 @@ void main() {
       );
       counter.value.set(99);
       counter.announce('hidden', 99);
-      await pumpEventQueue();
       host.clearAccess(address: at('value'));
       host.clearAccess(address: at('changed'));
       await pumpEventQueue();
@@ -633,7 +1074,7 @@ void main() {
         for (final i in received.where((i) => i.kind == 'tick'))
           for (final c in i.json['changes'] as List? ?? const [])
             (c as Map)['value'],
-      ], isNot(contains(77)));
+      ], isEmpty);
       counter.announce('new', 100);
       await pumpEventQueue();
       expect(facts(), [

@@ -191,11 +191,13 @@ final class LocalParticipant implements IRawParticipant {
     this.access, {
     LocalParticipant? parent,
   }) : _whole = parent,
+       _accessObserver = parent == null ? _r.observeAccess(who) : null,
        _view = LocalView(_r, by: who, cause: () => inReplyAs(who));
 
   /// The participant this one speaks for an owner of ([ofOwner]); null
   /// for the whole.
   final LocalParticipant? _whole;
+  final IHandle? _accessObserver;
 
   final Map<String, LocalParticipant> _ofOwners = {};
 
@@ -344,7 +346,12 @@ final class LocalParticipant implements IRawParticipant {
     String? key,
     int historyCount = 0,
   }) async {
-    if (!_r.checkRead(who, state, cause: inReplyAs(who))) {
+    if (!_r.checkRead(
+      who,
+      state,
+      asRole: WordRole.state,
+      cause: inReplyAs(who),
+    )) {
       throw NotPermitted('$who may not read $state');
     }
     _r.usedBy(state, who);
@@ -361,7 +368,7 @@ final class LocalParticipant implements IRawParticipant {
   }
 
   @override
-  int accessRevision(String word) => _r.accessRevision(word);
+  int accessRevision(String word) => _r.accessRevision(word, by: who);
 
   @override
   Stream<void> get catalogChanges => _r.catalogChanges.map((_) {});
@@ -377,7 +384,7 @@ final class LocalParticipant implements IRawParticipant {
   ) {
     T? current() => _r.mayRead(who, state) ? read() : null;
     return Stream<(int, T?)>.multi((out) {
-          void tell() => out.add((_r.accessRevision(state), current()));
+          void tell() => out.add((accessRevision(state), current()));
           final sub = _view
               .changes({state})
               .listen((_) => tell(), onError: out.addError, onDone: out.close);
@@ -388,7 +395,8 @@ final class LocalParticipant implements IRawParticipant {
         })
         .map(
           (event) =>
-              event.$1 == _r.accessRevision(state) && _r.mayRead(who, state)
+              event.$1 == accessRevision(state) &&
+                  _r.mayRead(who, state, asRole: WordRole.state)
               ? event.$2
               : current(),
         )
@@ -731,6 +739,7 @@ final class LocalParticipant implements IRawParticipant {
     }
     _handles.clear();
     _forgetBuilt();
+    _accessObserver?.dispose();
     if (_whole case final p?) {
       p._ofOwners.removeWhere((_, c) => c == this);
       return;

@@ -76,6 +76,30 @@ final class Callers {
   };
 }
 
+/// The seven atomic interaction types of words.
+enum WordRole {
+  /// A value read and watched.
+  state,
+
+  /// A request to do something.
+  command,
+
+  /// A question that changes nothing.
+  query,
+
+  /// What happened.
+  fact,
+
+  /// A parameterized sequence of data.
+  serverStream,
+
+  /// An input sequence with one final result.
+  clientStream,
+
+  /// Input and output sequences in one operation.
+  bidiStream,
+}
+
 /// What everything in the catalog has.
 sealed class Descriptor {
   Descriptor(this.name, this.meta) {
@@ -85,6 +109,17 @@ sealed class Descriptor {
 
   /// The word: `<vocabulary>.<name>`.
   final String name;
+
+  /// The interaction this publication supports.
+  WordRole get role => switch (this) {
+    StateDescriptor() => WordRole.state,
+    CommandDescriptor() => WordRole.command,
+    QueryDescriptor() => WordRole.query,
+    FactDescriptor() => WordRole.fact,
+    ServerStreamDescriptor() => WordRole.serverStream,
+    ClientStreamDescriptor() => WordRole.clientStream,
+    BidiStreamDescriptor() => WordRole.bidiStream,
+  };
 
   /// The host's own notes (labels, units, icons); the registry never reads
   /// them.

@@ -10,6 +10,7 @@ import '../registry/cause.dart';
 import '../registry/compat.dart' show WordBreak;
 import '../registry/ids.dart' show checkVocabularyName, checkWordName;
 import '../registry/descriptors.dart';
+export '../registry/descriptors.dart' show WordRole;
 import '../registry/messages.dart';
 import '../registry/registry.dart';
 import '../registry/shapes.dart';
@@ -48,30 +49,6 @@ final class ParticipantRights {
 
   /// Defines in its vocabularies, and nothing more.
   static const none = ParticipantRights();
-}
-
-/// The seven atomic interaction types of words.
-enum WordRole {
-  /// A value read and watched.
-  state,
-
-  /// A request to do something.
-  command,
-
-  /// A question that changes nothing.
-  query,
-
-  /// What happened.
-  fact,
-
-  /// A parameterized sequence of data.
-  serverStream,
-
-  /// An input sequence with one final result.
-  clientStream,
-
-  /// Input and output sequences in one operation.
-  bidiStream,
 }
 
 /// A word a participant asks to define, as its rights judge it
@@ -123,32 +100,32 @@ DefineCall defineCallOf(Principal who, Descriptor d) => switch (d) {
   DataStreamDescriptor(:final readers, :final kind) => DefineCall._(
     who,
     d.name,
-    WordRole.values.byName(kind),
+    d.role,
     readers: kind == 'serverStream' ? readers : null,
     callers: kind == 'serverStream' ? null : readers,
   ),
   StateDescriptor(:final readers) => DefineCall._(
     who,
     d.name,
-    WordRole.state,
+    d.role,
     readers: readers,
   ),
   FactDescriptor(:final readers) => DefineCall._(
     who,
     d.name,
-    WordRole.fact,
+    d.role,
     readers: readers,
   ),
   CommandDescriptor(:final callers) => DefineCall._(
     who,
     d.name,
-    WordRole.command,
+    d.role,
     callers: callers,
   ),
   QueryDescriptor(:final callers) => DefineCall._(
     who,
     d.name,
-    WordRole.query,
+    d.role,
     callers: callers,
   ),
 };

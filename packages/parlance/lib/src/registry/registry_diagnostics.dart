@@ -69,13 +69,14 @@ extension RegistryDiagnostics on Registry {
       }
     }
     if (found == null || by == null) return found;
-    final declared = _declared(found.word);
+    final role = switch (found) {
+      JournalFact() => WordRole.fact,
+      JournalWrite() => WordRole.state,
+      JournalStart() || JournalEnd() => WordRole.command,
+      _ => null,
+    };
     final readable =
-        declared != null &&
-        switch (declared) {
-          CallableDescriptor() => _accessFor(found.word, by) != Access.deny,
-          _ => mayRead(by, found.word),
-        };
+        _declared(found.word) != null && mayRead(by, found.word, asRole: role);
     return readable
         ? found
         : JournalEntry.fromJson(found.toJson(payloads: false));
@@ -86,8 +87,10 @@ extension RegistryDiagnostics on Registry {
     if (parent == null) return Cause(by);
     final entry = message(parent);
     final allowed = switch (entry) {
-      JournalFact() || JournalWrite() =>
-        _declared(entry!.word) != null && mayRead(by, entry.word),
+      JournalFact() =>
+        _facts.containsKey(entry.word) && mayRead(by, entry.word),
+      JournalWrite() =>
+        _states.containsKey(entry.word) && mayRead(by, entry.word),
       JournalStart() || JournalEnd() => served,
       JournalDiagnostic(:final event) => served && event.startsWith('stream.'),
       null => false,

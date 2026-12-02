@@ -225,8 +225,8 @@ final class LocalView implements IRegistryView {
       onError: out.addError,
       onDone: end,
     );
-    final access = registry.accessChanges.listen((word) {
-      if (wanted(word)) tell();
+    final access = registry.accessUpdatesFor(by).listen((words) {
+      if (words.any(wanted)) tell();
     });
     final catalog = registry.catalogChanges.listen((event) {
       final word = switch (event) {
@@ -266,8 +266,8 @@ final class LocalView implements IRegistryView {
         operation: AccessOperation.subscribe,
         cause: cause?.call(),
       );
-      final policy = registry.accessChanges.listen((word) {
-        if (fact != word) return;
+      final policy = registry.accessUpdatesFor(by).listen((words) {
+        if (!words.contains(fact)) return;
         final now = registry.mayRead(by, fact);
         if (!now || !allowed) after = registry.seq;
         allowed = now;
@@ -283,7 +283,11 @@ final class LocalView implements IRegistryView {
         await sub.cancel();
         await policy.cancel();
       };
-    }).where((event) => registry.mayRead(by, fact) && seq(event) > after);
+    }).where(
+      (event) =>
+          registry.mayRead(by, fact, asRole: WordRole.fact) &&
+          seq(event) > after,
+    );
   }
 
   @override
@@ -296,7 +300,7 @@ final class LocalView implements IRegistryView {
 
   @override
   Future<List<FactMessage>> recent(String fact, int count) async =>
-      registry.checkRead(by, fact, cause: cause?.call())
+      registry.checkRead(by, fact, asRole: WordRole.fact, cause: cause?.call())
       ? registry.recent(fact, count)
       : const [];
 
@@ -324,7 +328,7 @@ final class LocalView implements IRegistryView {
       registry.statusChanges(word, by: by);
 
   @override
-  Descriptor? descriptor(String word) => registry.descriptorOf(word);
+  Descriptor? descriptor(String word) => registry.descriptorOf(word, by: by);
 
   /// Held while the registry lives: a view has no end of its own.
   @override

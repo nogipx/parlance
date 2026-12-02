@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1
+
+- Add optional per-participant grants for foreign word addresses and roles with `Host.setParticipantAccess`. Clearing the grants restores the publisher's access rules.
+- Resume subscriptions across access changes by refreshing current state and replaying permitted facts. Bound access history with the existing host retention limits and release live revision tables when participants leave.
+
 ## 0.4.0
 
 - Breaking: use wire protocol 2 with all current features required; remove old-host downgrades and per-feed feature negotiation.

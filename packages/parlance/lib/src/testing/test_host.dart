@@ -55,6 +55,14 @@ final class TestHost {
   void clearAccess({required WordAddress address}) =>
       _host.clearAccess(address: address);
 
+  void setParticipantAccess(
+    Principal who, {
+    required Map<WordAddress, WordRole> allowed,
+  }) => _host.setParticipantAccess(who, allowed: allowed);
+
+  void clearParticipantAccess(Principal who) =>
+      _host.clearParticipantAccess(who);
+
   /// Every tick committed, in order, once [settle] has let them come.
   final List<Tick> ticks = [];
 

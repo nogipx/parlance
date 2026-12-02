@@ -20,6 +20,9 @@ final class _Feed {
   late final StreamController<WireFeedItem> out;
   StreamSubscription<FeedItem>? _items;
   StreamSubscription<CatalogChange>? _catalog;
+  StreamSubscription<(String, int)>? _grants;
+  // Only until the feed consumes the last tick covered by each grant.
+  final Map<String, int> _after = {};
 
   /// Whether the connection listens: until then it gets no items nor
   /// catch-ups from the session.
@@ -54,6 +57,9 @@ final class _Feed {
 
   void _listen() {
     listened = true;
+    _grants = _registry.readGrantsFor(_s.principal).listen((grant) {
+      if (!_behind && grant.$2 > (_seen ?? -1)) _after[grant.$1] = grant.$2;
+    });
     _describe();
     _catalog = _registry.catalogChanges.listen((c) {
       if (c is! AccessChanged) _describe();
@@ -85,9 +91,7 @@ final class _Feed {
         ];
         json['facts'] = [
           for (final f in json['facts'] as List? ?? const [])
-            if ((_s._factFilter?.contains((f as Map)['fact']) ?? true) &&
-                _s._reads((f as Map)['fact'] as String))
-              f,
+            if (_s._hearsFact((f as Map)['fact'] as String)) f,
         ];
     }
     return WireFeedItem(item.kind, json);
@@ -123,6 +127,7 @@ final class _Feed {
     _held.retainWhere((i) => last(i) != null && lastOf[last(i)] == i);
     if (!_behind) {
       _behind = true;
+      _after.clear();
       unawaited(_items?.cancel());
       _items = null;
     }
@@ -176,7 +181,7 @@ final class _Feed {
   }
 
   /// A policy change sends the current catalog before pruning mirror values.
-  void policyChanged(String word) {
+  void policyChanged() {
     // Permanently remove revoked payloads, even if access returns before resume.
     for (var i = 0; i < _held.length; i++) {
       final old = _held[i];
@@ -201,20 +206,67 @@ final class _Feed {
   }
 
   void _follow() {
-    _items = _registry.feed(epoch: _sentEpoch, since: _sent).listen((i) {
+    if (_behind) return;
+    final since = _sent;
+    final resuming = _registry.canResumeFeed(_sentEpoch, since);
+    _seen = resuming ? since : null;
+    final grants = resuming
+        ? _registry.readGrantsSince(_s.principal, since!)
+        : const <String, int>{};
+    _after.clear();
+    int? refreshedAt;
+    if (grants != null && grants.isNotEmpty) {
+      _after.addAll(grants);
+      final states = <String, Object?>{};
+      for (final word in grants.keys) {
+        if (_registry.stateDescriptor(word) == null || !_s._carries(word)) {
+          continue;
+        }
+        states[word] = [
+          for (final v in _registry.readAll(word).entries)
+            {'key': ?v.key, 'value': v.value},
+        ];
+        _after[word] = _registry.seq;
+      }
+      if (states.isNotEmpty) {
+        refreshedAt = _registry.seq;
+        send(
+          WireFeedItem('values', {
+            'subscription': _s._subscription,
+            'states': states,
+          }),
+        );
+        if (_behind) return;
+      }
+      if (since != null) _after.removeWhere((_, seq) => seq <= since);
+    }
+    final lostAtCurrentSeq = grants == null && since == _registry.seq;
+    final feed = _registry.feed(
+      epoch: grants == null ? null : _sentEpoch,
+      since: since,
+    );
+    _items = feed.listen((i) {
       switch (i) {
         case Snapshot():
           _last = i.seq;
+          _seen = i.seq;
+          final states = <String, Map<String?, Object?>>{};
+          for (final e in i.states.entries) {
+            if (!_s._carries(e.key)) continue;
+            if ((_after[e.key] ?? -1) >= i.seq) {
+              states[e.key] = _registry.readAll(e.key);
+              _after[e.key] = _registry.seq;
+            } else {
+              states[e.key] = e.value;
+            }
+          }
           send(
             WireFeedItem('snapshot', {
               ...Snapshot(
                 epoch: i.epoch,
                 seq: i.seq,
-                states: {
-                  for (final e in i.states.entries)
-                    if (_s._carries(e.key)) e.key: e.value,
-                },
-                factsLost: i.factsLost || _factsDropped,
+                states: states,
+                factsLost: (i.factsLost && !lostAtCurrentSeq) || _factsDropped,
               ).toJson(),
               'subscription': _s._subscription,
             }),
@@ -223,17 +275,18 @@ final class _Feed {
           _factsDropped = false;
         case Tick():
           _seen = i.to;
-          final t = _s._tickOf(i, _last == null ? i.from : _last! + 1);
+          final t = _s._tickOf(i, _last == null ? i.from : _last! + 1, _after);
           if (t != null) {
             _last = i.to;
             send(WireFeedItem('tick', t.toJson()), i.to);
-          } else if (i.to <= _s._owed) {
-            // Nothing in it the session follows, but a call of its
-            // waits for this seq: told it went by, empty.
+          } else if (i.to <= _s._owed || i.to == refreshedAt) {
+            // A call or the replacement state values cover this tick.
+            // Advance only after any other words in the replay were sent.
             catchUp(i.to);
           }
           _availability();
       }
+      if (_after.isNotEmpty) _after.removeWhere((_, seq) => seq <= _seen!);
     });
   }
 
@@ -241,6 +294,8 @@ final class _Feed {
   Future<void> _stop() async {
     _s._feeds.remove(this);
     _held.clear();
+    _after.clear();
+    await _grants?.cancel();
     await _items?.cancel();
     await _catalog?.cancel();
   }

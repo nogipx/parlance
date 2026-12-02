@@ -110,6 +110,19 @@ final class Host {
   void clearAccess({required WordAddress address}) =>
       _registry.setWordAccess(address, null);
 
+  /// Limits a whole participant and its owners to these foreign publications.
+  /// The address and role must both match, and the publisher must allow access.
+  /// An empty map denies all foreign words. The policy can precede a connection
+  /// or publication and survives reconnects until cleared or the host ends.
+  void setParticipantAccess(
+    Principal who, {
+    required Map<WordAddress, WordRole> allowed,
+  }) => _registry.setParticipantAccess(who, allowed);
+
+  /// Restores access according to the publishers' policies for this participant.
+  void clearParticipantAccess(Principal who) =>
+      _registry.setParticipantAccess(who, null);
+
   /// Ends every participant and session, the last made first, and the
   /// registry. The parts across are not told: their connections go with
   /// the host, and they join the next one.

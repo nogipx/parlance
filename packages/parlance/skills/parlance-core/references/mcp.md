@@ -29,7 +29,14 @@ They answer the same here and across a connection, and say so where they cannot:
 
 The session asks for the tools once and again after `toolsChanged()` (or when asking failed), and answers each message when it is done: a long call holds no other back.
 
-`parlance-mcp` starts a collector. Each app uses `CollectorHost` to serve its chosen principal over an outbound WebSocket and stream its logs. Agents use Streamable HTTP at `http://127.0.0.1:9501/mcp` with the bearer token in `~/.parlance/mcp-token`. The `hosts` tool lists live session prefixes. The collector advertises each host's inspection tools and, when that host enables `commandTools`, its permitted commands. Disconnect removes its tools. Buffered logs remain available through `rpc_log_sources` and `rpc_log_get_logs`.
+`parlance-mcp` starts a collector. Each app uses `CollectorHost` to serve its chosen principal over an outbound WebSocket and stream its logs.
+
+Choose the agent connection for the collector you run.
+
+- With `parlance_mcp 0.5.0`, start the collector with its required `--socket` option, for example `parlance-mcp --socket "$HOME/.parlance/mcp.sock"`. Connect the agent to that Unix socket.
+- With a collector whose `--help` lists `--mcp-port`, connect over Streamable HTTP. The default URL is `http://127.0.0.1:9501/mcp`. Use the bearer token from `~/.parlance/mcp-token`.
+
+The `hosts` tool lists live session prefixes. The collector advertises each host's inspection tools and, when that host enables `commandTools`, its permitted commands. Disconnect removes its tools. Buffered logs remain available through `rpc_log_sources` and `rpc_log_get_logs`.
 
 **Custom Unix transport for embedders.** `package:parlance_mcp/io.dart` holds `McpSocketServer(path:, tools:, name:, instructions:, log:, onSessions:)`. It serves agents on a Unix socket readable by its owner alone (`start` fails rather than serve one it could not make so), opening a session per connection, and its `toolsChanged()` reaches every session. It is apart from `parlance_mcp.dart` because it needs `dart:io`.
 

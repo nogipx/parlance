@@ -116,20 +116,22 @@ final class RemoteSession extends ParlanceContractPeer
         if (_askedStates != null || _askedFacts != null) _carry(_subscription);
       }
     });
-    _accessChanged = registry.accessChanges.listen((word) {
+    _accessChanged = registry.accessUpdatesFor(principal).listen((words) {
       for (final feed in _feeds.toList()) {
-        feed.policyChanged(word);
+        feed.policyChanged();
       }
       _carry(_subscription, told: true, refresh: true);
-      if ((_askedStates?.contains(word) ??
-              registry.stateDescriptor(word) != null) ||
-          (_askedFacts?.contains(word) ??
-              registry.factDescriptor(word) != null)) {
-        registry.checkRead(
-          principal,
-          word,
-          operation: AccessOperation.subscribe,
-        );
+      for (final word in words) {
+        if ((_askedStates?.contains(word) ??
+                registry.stateDescriptor(word) != null) ||
+            (_askedFacts?.contains(word) ??
+                registry.factDescriptor(word) != null)) {
+          registry.checkRead(
+            principal,
+            word,
+            operation: AccessOperation.subscribe,
+          );
+        }
       }
     });
     // The connection lost, its transport ends (rpc_dart closes it then):
@@ -143,7 +145,7 @@ final class RemoteSession extends ParlanceContractPeer
   }
 
   StreamSubscription<Object?>? _gone;
-  StreamSubscription<String>? _accessChanged;
+  StreamSubscription<Set<String>>? _accessChanged;
   Set<String> _readableStates = {};
 
   void _opened() {
@@ -295,7 +297,8 @@ final class RemoteSession extends ParlanceContractPeer
       if (_servingData[parent] case final stream?) {
         return stream.cause.child(stream.id, by: who, word: stream.word);
       }
-      if (registry.recentFact(parent) case final f? when _reads(f.fact)) {
+      if (registry.recentFact(parent) case final f?
+          when _reads(f.fact, asRole: WordRole.fact)) {
         return f.cause.child(f.id, by: who, word: f.fact);
       }
     }
@@ -512,12 +515,18 @@ final class RemoteSession extends ParlanceContractPeer
 
   /// Whether the session may read state [name]'s values, or hear fact
   /// [name] (its `readers`).
-  bool _reads(String name) => registry.mayRead(principal, name);
+  bool _reads(String name, {WordRole? asRole}) =>
+      registry.mayRead(principal, name, asRole: asRole);
 
   String _unreadable(String name) => '${principal.selector} may not read $name';
 
   bool _carries(String state) =>
-      (_stateFilter?.contains(state) ?? true) && _reads(state);
+      (_stateFilter?.contains(state) ?? true) &&
+      _reads(state, asRole: WordRole.state);
+
+  bool _hearsFact(String word) =>
+      (_factFilter?.contains(word) ?? true) &&
+      _reads(word, asRole: WordRole.fact);
 
   @override
   Stream<WireFeedItem> onFeed(WireFeedRequest request, {RpcContext? context}) {
@@ -540,15 +549,14 @@ final class RemoteSession extends ParlanceContractPeer
 
   /// [t] as the session follows it, from [from]; null when it has nothing
   /// the session follows.
-  Tick? _tickOf(Tick t, int from) {
-    final facts = _factFilter;
+  Tick? _tickOf(Tick t, int from, Map<String, int> after) {
     final changes = [
       for (final c in t.changes)
-        if (_carries(c.state)) c,
+        if (_carries(c.state) && c.seq > (after[c.state] ?? -1)) c,
     ];
     final said = [
       for (final f in t.facts)
-        if ((facts?.contains(f.fact) ?? true) && _reads(f.fact)) f,
+        if (_hearsFact(f.fact) && f.seq > (after[f.fact] ?? -1)) f,
     ];
     if (changes.isEmpty && said.isEmpty) return null;
     if (from == t.from &&

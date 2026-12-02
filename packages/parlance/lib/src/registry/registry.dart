@@ -72,10 +72,11 @@ final class HostLimits {
   /// runs again.
   final int dedupLimit;
 
-  /// How many ticks a feed can resume from.
+  /// How many ticks a feed can resume from. The history of access changes
+  /// has the same limit, applied separately.
   final int retainTicks;
 
-  /// About how many bytes of values each history keeps: the retained ticks,
+  /// About how many bytes each history keeps: the access changes, retained ticks,
   /// the call records, the recent facts of each name. Whichever bound comes
   /// first, this or the count, drops the oldest, and the newest is always
   /// kept, however big; a feed behind what is kept resumes from a snapshot.
@@ -135,19 +136,39 @@ final class Registry {
   final Clock clock;
 
   final Map<String, WordAccess> _wordAccess = {};
+  final Map<Principal, Map<String, WordRole>> _participantAccess = {};
+  final Map<Principal, _ReaderRevisions> _activeReaders = {};
   final Map<String, int> _accessRevisions = {};
+  int _policySerial = 0;
+  final ListQueue<_PolicyChange> _policyHistory = ListQueue();
+  int _policyBytes = 0;
+  int _forgottenPolicySeq = -1;
+  int _forgottenRevision = 0;
+  final _grants = StreamController<_PolicyChange>.broadcast(sync: true);
 
   /// Monotonic policy revision for this canonical word, including cleared rules.
-  int accessRevision(String word) => _accessRevisions[word] ?? 0;
-  final StreamController<String> _accessChanges = StreamController.broadcast(
-    sync: true,
-  );
+  int accessRevision(String word, {Principal? by}) {
+    final publisher =
+        _accessRevisions[word] ?? (_declared(word) == null ? _policySerial : 0);
+    if (by == null) return publisher;
+    final reader = _activeReaders[by.whole] ?? _recoverRevisions(by.whole);
+    return reader.revisionOf(word, publisher);
+  }
+
+  final StreamController<({Principal? who, Set<String> words})> _accessChanges =
+      StreamController.broadcast(sync: true);
   final StreamController<AccessWarning> _accessWarnings =
       StreamController.broadcast();
   final Map<String, StreamLease> _streamLeases = {};
 
   /// Effective access changed for this canonical address; emitted synchronously.
-  Stream<String> get accessChanges => _accessChanges.stream;
+  Stream<String> get accessChanges =>
+      _accessChanges.stream.expand((change) => change.words);
+
+  /// One policy update for this participant, including its affected addresses.
+  Stream<Set<String>> accessUpdatesFor(Principal by) => _accessChanges.stream
+      .where((change) => change.who == null || change.who == by.whole)
+      .map((change) => change.words);
 
   /// Actual allowed interactions carrying a warning policy.
   Stream<AccessWarning> get accessWarnings => Stream.multi((out) {
@@ -275,25 +296,40 @@ final class Registry {
     _availabilityMoved++;
     switch (c) {
       case DescriptorAdded(:final descriptor):
+        if (_policySerial > 0) {
+          _accessRevisions[descriptor.name] = ++_policySerial;
+        }
         _notice(descriptor.name, 'word.defined');
         if (_catalogLog.isEnabled(RpcLogLevel.info)) {
           _catalogLog.info('defined', data: {'word': descriptor.name});
         }
         _builtAgainst.wordChanged(descriptor.name);
       case DescriptorRemoved(:final descriptor):
+        if (!_wordAccess.containsKey(descriptor.name)) {
+          _accessRevisions.remove(descriptor.name);
+        }
+        for (final reader in _activeReaders.values) {
+          reader.words.remove(descriptor.name);
+        }
         _notice(descriptor.name, 'word.withdrawn');
         if (_catalogLog.isEnabled(RpcLogLevel.info)) {
           _catalogLog.info('removed', data: {'word': descriptor.name});
         }
         _builtAgainst.wordChanged(descriptor.name);
-      case AccessChanged(:final word):
+      case AccessChanged(:final word, :final participant):
         _notice(
           word,
           'access.changed',
           data: {
-            'revision': accessRevision(word),
-            if (_declared(word) case final d?) 'policy': _policy(d)?.toJson(),
-            'source': _wordAccess.containsKey(word) ? 'host' : 'declaration',
+            'revision': _policySerial,
+            if (participant != null) 'participant': participant.selector,
+            if (participant == null)
+              if (_declared(word) case final d?) 'policy': _policy(d)?.toJson(),
+            'source': participant != null
+                ? 'participant'
+                : _wordAccess.containsKey(word)
+                ? 'host'
+                : 'declaration',
           },
         );
         if (_catalogLog.isEnabled(RpcLogLevel.info)) {
@@ -323,11 +359,12 @@ final class Registry {
   Stream<String> get whyNotChanges => _availability.stream;
 
   /// Every descriptor there is now.
-  List<Descriptor> get catalog => [
-    for (final s in _states.values) _effective(s.descriptor),
-    for (final c in _commands.values) _effective(c.descriptor),
-    for (final f in _facts.values) _effective(f.descriptor),
-    for (final s in _streams.values) _effective(s.descriptor),
+  List<Descriptor> get catalog => _catalogFor(null);
+  List<Descriptor> _catalogFor(Principal? by) => [
+    for (final s in _states.values) _effective(s.descriptor, by: by),
+    for (final c in _commands.values) _effective(c.descriptor, by: by),
+    for (final f in _facts.values) _effective(f.descriptor, by: by),
+    for (final s in _streams.values) _effective(s.descriptor, by: by),
   ];
 
   /// The descriptor of the state [name]; null for none.
@@ -358,14 +395,28 @@ final class Registry {
 
   /// The catalog as JSON (SPEC §14): its epoch and seq, how long a call id
   /// answers its first result, and the descriptors.
-  Map<String, Object?> describe() => {
-    'epoch': epoch,
-    'seq': seq,
-    'dedupWindowMs': limits.dedupWindow.inMilliseconds,
-    'descriptors': [for (final d in catalog) d.toJson()],
-    if (_accessRevisions.isNotEmpty)
-      'accessRevisions': Map.of(_accessRevisions),
-  };
+  Map<String, Object?> describe() => _describe(null);
+
+  Map<String, Object?> _describe(Principal? by) {
+    final descriptors = _catalogFor(by);
+    final revisions = {..._accessRevisions};
+    if (by != null) {
+      final reader = _activeReaders[by.whole] ?? _recoverRevisions(by.whole);
+      final words = reader.base > 0
+          ? descriptors.map((d) => d.name)
+          : reader.words.keys;
+      for (final word in words) {
+        revisions[word] = reader.revisionOf(word, revisions[word] ?? 0);
+      }
+    }
+    return {
+      'epoch': epoch,
+      'seq': seq,
+      'dedupWindowMs': limits.dedupWindow.inMilliseconds,
+      'descriptors': [for (final d in descriptors) d.toJson()],
+      if (revisions.isNotEmpty) 'accessRevisions': revisions,
+    };
+  }
 
   List<String> _unreadable(Principal by) => [
     for (final s in _states.values)
@@ -422,6 +473,7 @@ final class Registry {
       // is told; what was written of them in the batch running now goes
       // with them, uncommitted.
       batch(() => s.writer.clear(tag: Cause(Principal.system)));
+      _withdrawReadAccess(s.descriptor);
       _states.remove(name);
       s.writer.dispose();
       // Inside an outer batch the removals wait for it: the local state stays for
@@ -446,6 +498,7 @@ final class Registry {
       }
       _announce(DescriptorRemoved(s.descriptor));
     } else if (_facts.remove(name) case final f?) {
+      _withdrawReadAccess(f.descriptor);
       f.local.close();
       _names.remove(f.local);
       _shapeOf.remove(f.local);
@@ -632,6 +685,7 @@ final class Registry {
         _forgottenChanges.add((state: c.state, key: c.key));
       }
     }
+    _trimPolicyHistory();
     for (final (i, f) in committed.indexed) {
       final q = _recent.putIfAbsent(f.fact, _RecentFacts.new);
       q.add(f, factWeights[i]);
@@ -998,7 +1052,7 @@ final class Registry {
             'code': code.name,
             'why': reason.length > 1024 ? reason.substring(0, 1024) : reason,
             'guard': guard,
-            'accessRevision': accessRevision(command),
+            'accessRevision': accessRevision(command, by: cause.by),
             if (code == Refusal.notPermitted)
               ..._accessEvidence(command, cause.by),
           });
@@ -1047,7 +1101,7 @@ final class Registry {
     try {
       if (record) {
         pendingObservation = _waiting(id, command, cause, 'attempt', {
-          'accessRevision': accessRevision(command),
+          'accessRevision': accessRevision(command, by: cause.by),
         });
         _pendingCalls[id] = pendingObservation;
       }
@@ -1309,6 +1363,7 @@ final class Registry {
       _ticks.close(),
       _availability.close(),
       _accessChanges.close(),
+      _grants.close(),
       _accessWarnings.close(),
       _hub.dispose(),
       _catalog.close(),
@@ -1319,6 +1374,10 @@ final class Registry {
     ]);
     _clearHistory();
     _heldWeights.clear();
+    _participantAccess.clear();
+    _activeReaders.clear();
+    _policyHistory.clear();
+    _policyBytes = 0;
     _trace.clear();
     _states.clear();
     _commands.clear();

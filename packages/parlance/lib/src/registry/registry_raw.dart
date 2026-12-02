@@ -84,17 +84,53 @@ extension RawRegistry on Registry {
   /// Whether [by] may read state [name]'s values, or hear fact [name], over
   /// remote and MCP (its `readers`); true for a word there is
   /// not.
-  bool mayRead(Principal by, String name) =>
-      _accessFor(name, by) != Access.deny;
+  bool mayRead(Principal by, String name, {WordRole? asRole}) =>
+      _accessFor(name, by, asRole: asRole) != Access.deny;
+
+  /// Owns the revisions used by queued local reads or by a served session.
+  IHandle observeAccess(Principal who) {
+    final by = who.whole;
+    final active = _activeReaders[by];
+    if (active == null) {
+      _activeReaders[by] = _recoverRevisions(by);
+    } else {
+      active.users++;
+    }
+    return Disposer(() {
+      final reader = _activeReaders[by]!;
+      if (--reader.users == 0) _activeReaders.remove(by);
+    });
+  }
+
+  /// Live grants arrive synchronously, including on hosts with no history.
+  Stream<(String, int)> readGrantsFor(Principal by) =>
+      _grants.stream.where((g) => g.grants(by)).map((g) => (g.word, g.seq));
+
+  /// Metadata still owned by live readers and by the reconnect window.
+  ({int readers, int changes, int bytes}) get accessHistoryUsage => (
+    readers: _activeReaders.length,
+    changes: _policyHistory.length,
+    bytes: _policyBytes,
+  );
+
+  /// Last read grant per word since the cursor, or null if history ran out.
+  Map<String, int>? readGrantsSince(Principal by, int since) =>
+      since <= _forgottenPolicySeq
+      ? null
+      : {
+          for (final g in _policyHistory)
+            if (g.seq >= since && g.grants(by)) g.word: g.seq,
+        };
 
   /// An actual read or listener admission; unlike status, records warn rules.
   bool checkRead(
     Principal by,
     String name, {
+    WordRole? asRole,
     AccessOperation operation = AccessOperation.read,
     Cause? cause,
   }) {
-    if (!mayRead(by, name)) return false;
+    if (!mayRead(by, name, asRole: asRole)) return false;
     _warnAccess(name, by, operation, cause: cause);
     return true;
   }
@@ -103,12 +139,18 @@ extension RawRegistry on Registry {
   void setWordAccess(WordAddress address, WordAccess? access) =>
       _setAccess(address, access);
 
+  /// Installs the host's restriction on the words this participant consumes.
+  void setParticipantAccess(
+    Principal who,
+    Map<WordAddress, WordRole>? allowed,
+  ) => _setParticipantAccess(who, allowed);
+
   /// The catalog as [by] sees it: [describe], with what [by] may call
   /// (`access`: command to allow, warn or deny), the commands that cannot
   /// run now, and why (`unavailable`), and the states whose values it may
   /// not read and the facts it may not hear (`unreadable`).
   Map<String, Object?> describeFor(Principal by) => {
-    ...describe(),
+    ..._describe(by),
     if (_unreadable(by) case final u when u.isNotEmpty) 'unreadable': u,
     'access': {
       for (final c in _commands.values)
@@ -261,9 +303,9 @@ extension RawRegistry on Registry {
 
   /// The exact word named [name] as it is defined now;
   /// null when there is none.
-  Descriptor? descriptorOf(String name) {
-    final n = name;
-    return _effectiveOrNull(_declared(n));
+  Descriptor? descriptorOf(String name, {Principal? by}) {
+    final d = _declared(name);
+    return d == null ? null : _effective(d, by: by);
   }
 
   /// The value of [state] (of [key]); inside a batch, the batch's own
@@ -406,6 +448,14 @@ extension RawRegistry on Registry {
   /// (a remote participant's answer to it) takes its cause.
   FactMessage? recentFact(String id) => _recentById[id];
 
+  /// Whether this cursor is covered by retained ticks.
+  bool canResumeFeed(String? epoch, int? since) =>
+      epoch == this.epoch &&
+      since != null &&
+      since <= seq &&
+      (since == seq ||
+          (_retained.isNotEmpty && _retained.first.from <= since + 1));
+
   /// The feed (SPEC §12): resumes after `since` of [epoch] when it is still
   /// retained, else starts with a snapshot.
   Stream<FeedItem> feed({String? epoch, int? since}) {
@@ -414,13 +464,7 @@ extension RawRegistry on Registry {
     out = StreamController<FeedItem>(
       onListen: () {
         var last = seq;
-        final canResume =
-            epoch == this.epoch &&
-            since != null &&
-            since <= seq &&
-            (since == seq ||
-                (_retained.isNotEmpty && _retained.first.from <= since + 1));
-        if (canResume) {
+        if (since != null && canResumeFeed(epoch, since)) {
           for (final t in _retained) {
             if (t.to > since) out.add(t);
           }
@@ -537,7 +581,7 @@ extension RawRegistry on Registry {
           ),
         );
       }
-      if (_accessFor(command, by) == Access.deny) {
+      if (_accessFor(command, by, asRole: WordRole.command) == Access.deny) {
         return Future.value(
           CallRefused(Refusal.notPermitted, '$by may not call $command'),
         );
