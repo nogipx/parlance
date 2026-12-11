@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.2
+
+- Allow a host to reserve principal identities and require its registration authority for local participants and remote sessions.
+
 ## 0.4.1
 
 - Add optional per-participant grants for foreign word addresses and roles with `Host.setParticipantAccess`. Clearing the grants restores the publisher's access rules.
