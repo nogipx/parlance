@@ -25,12 +25,18 @@ import 'remote/session.dart';
 final class Host {
   /// One registry of its own; [clock], [log] and [onError] are its
   /// registry's, [limits] how much it keeps.
+  /// When [reservedPrincipal] matches, registration requires the identical
+  /// [registrationAuthority]. Omitting the authority blocks those identities.
   Host({
+    bool Function(Principal)? reservedPrincipal,
+    Object? registrationAuthority,
     Clock? clock,
     LogScope? log,
     void Function(Object error, StackTrace stack)? onError,
     HostLimits limits = const HostLimits(),
-  }) : _registry = Registry(
+  }) : _reservedPrincipal = reservedPrincipal,
+       _registrationAuthority = registrationAuthority ?? Object(),
+       _registry = Registry(
          clock: clock,
          log: log,
          onError: onError,
@@ -38,6 +44,15 @@ final class Host {
        );
 
   final Registry _registry;
+  final bool Function(Principal)? _reservedPrincipal;
+  final Object _registrationAuthority;
+
+  void _checkRegistration(Principal who, Object? authority) {
+    if ((_reservedPrincipal?.call(who) ?? false) &&
+        !identical(authority, _registrationAuthority)) {
+      throw StateError('Principal kind is reserved: ${who.kind}');
+    }
+  }
 
   /// A participant of a part of the app in this process, speaking as
   /// [who] (SPEC §22), its [owners] attached: each speaks as [who] of that
@@ -58,13 +73,32 @@ final class Host {
     Iterable<WordSet> vocabularies = const [],
     ParticipantRights rights = ParticipantRights.none,
     WordAccess access = WordAccess.none,
-  }) => _registry.participant(
+  }) => registerParticipant(
     who,
     owners: owners,
     vocabularies: vocabularies,
     rights: rights,
     access: access,
   );
+
+  /// Like [participant], with an optional authority for a reserved identity.
+  IParticipant registerParticipant(
+    Principal who, {
+    Object? registrationAuthority,
+    Iterable<IOwner> owners = const [],
+    Iterable<WordSet> vocabularies = const [],
+    ParticipantRights rights = ParticipantRights.none,
+    WordAccess access = WordAccess.none,
+  }) {
+    _checkRegistration(who, registrationAuthority);
+    return _registry.participant(
+      who,
+      owners: owners,
+      vocabularies: vocabularies,
+      rights: rights,
+      access: access,
+    );
+  }
 
   /// Serves a participant speaking as [who] to the part at the other end
   /// of [endpoint], which joins ([join], [joinEndpoint]) (SPEC §14, §22.4):
@@ -86,7 +120,28 @@ final class Host {
     WordAccess access = WordAccess.none,
     SessionLimits limits = const SessionLimits(),
     LogScope? log,
+  }) => serveParticipant(
+    who,
+    endpoint,
+    vocabularies: vocabularies,
+    rights: rights,
+    access: access,
+    limits: limits,
+    log: log,
+  );
+
+  /// Like [serve], with an optional authority for a reserved identity.
+  IRemoteSession serveParticipant(
+    Principal who,
+    RpcPeerEndpoint endpoint, {
+    Object? registrationAuthority,
+    Iterable<WordSet> vocabularies = const [],
+    ParticipantRights rights = ParticipantRights.none,
+    WordAccess access = WordAccess.none,
+    SessionLimits limits = const SessionLimits(),
+    LogScope? log,
   }) {
+    _checkRegistration(who, registrationAuthority);
     final p = _registry.participant(
       who,
       vocabularies: vocabularies,
