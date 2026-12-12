@@ -1,4 +1,5 @@
 import 'package:parlance/schema.dart';
+import 'package:parlance/testing.dart';
 import 'package:parlance/tools.dart';
 import 'package:test/test.dart';
 import 'package:parlance/src/registry/registry.dart' show RawRegistry;
@@ -68,6 +69,95 @@ void main() {
   /// The participant of [owners].
   LocalParticipant mix(List<IOwner> owners) =>
       r.participant(me, owners: owners);
+
+  test(
+    'a failing cleanup releases siblings and the vocabulary before throwing',
+    () {
+      final order = <String>[];
+      final error = StateError('device failed to close');
+      final a = LevelA()
+        ..onDispose(() => order.add('a'))
+        ..onDispose(() => throw StateError('later failure'));
+      final b = LevelB()
+        ..onDispose(() => order.add('b'))
+        ..onDispose(() => throw error);
+      final p = mix([a, b]);
+      expect(p.dispose, throwsA(same(error)));
+      expect(order, ['b', 'a']);
+      expect(r.stateDescriptor('host/a.level'), isNull);
+      expect(r.stateDescriptor('host/b.level'), isNull);
+      expect(() => b.participant, throwsStateError);
+      p.dispose();
+      expect(order, ['b', 'a']);
+      mix([LevelA(), LevelB()]);
+    },
+  );
+
+  test(
+    'host shutdown continues across participants after a hook fails',
+    () async {
+      final errors = <Object>[];
+      final registry = Registry(onError: (e, _) => errors.add(e));
+      final error = StateError('cleanup failed');
+      final first = LevelA();
+      registry.participant(me, owners: [first]);
+      registry.participant(
+        const Principal('other'),
+        owners: [LevelB()..onDispose(() => throw error)],
+      );
+      await registry.dispose();
+      expect(errors, [error]);
+      expect(() => first.participant, throwsStateError);
+    },
+  );
+
+  test('remote disposal finishes withdrawal even when a hook fails', () async {
+    final host = TestHost();
+    addTearDown(host.dispose);
+    final p = await host.join(me, vocabularies: [AVocabulary.definition]);
+    final error = StateError('cleanup failed');
+    final a = LevelA()..onDispose(() => throw error);
+    await p.attach([a]);
+    expect(host.registry.stateDescriptor('host/a.level'), isNotNull);
+    await expectLater(p.dispose(), throwsA(same(error)));
+    expect(host.registry.stateDescriptor('host/a.level'), isNull);
+    expect(() => a.participant, throwsStateError);
+    await p.dispose();
+  });
+
+  test('failed initial sync rolls back only the new remote owners', () async {
+    final host = TestHost();
+    addTearDown(host.dispose);
+    final p = await host.join(
+      me,
+      vocabularies: [
+        AVocabulary.definition,
+        BVocabulary.definition,
+        CVocabulary.definition,
+      ],
+    );
+    final existing = LevelA();
+    await p.attach([existing]);
+    final broken = LevelB()..fails = true;
+    final sibling = LevelC();
+    await expectLater(
+      p.attach([sibling, broken]),
+      throwsA(
+        isA<StateError>().having((e) => e.message, 'message', 'cannot sync'),
+      ),
+    );
+    expect(host.registry.stateDescriptor('host/b.level'), isNull);
+    expect(host.registry.stateDescriptor('host/c.level'), isNull);
+    expect(() => broken.participant, throwsStateError);
+    expect(() => sibling.participant, throwsStateError);
+    existing.value = 42;
+    p.sync();
+    await p.settle();
+    expect(host.registry.read('host/a.level'), 42);
+    await p.attach([LevelB(), LevelC()]);
+    expect(host.registry.read('host/b.level'), 0);
+    expect(host.registry.read('host/c.level'), 0);
+  });
 
   test('an owner whose sync throws writes nothing; the others write what '
       'they have', () {

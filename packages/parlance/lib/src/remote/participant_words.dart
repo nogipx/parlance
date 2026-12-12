@@ -10,6 +10,14 @@ abstract interface class _CheckedWord {
   set told(bool value);
 }
 
+// A replacement can reuse both the id and callback of a retired guard.
+final class _Guard {
+  _Guard(this.id, this.check, this.as);
+  final String id;
+  final GuardCheck check;
+  final Principal? as;
+}
+
 final class _Command implements _CheckedWord {
   _Command(this.d, this.handler, this.whyNot, this.as);
 
@@ -70,7 +78,7 @@ final class _State implements IStateHandle {
   /// Whether it writes no more: its participant went, or it was withdrawn
   /// (disposed, or its owner was).
   bool get _gone =>
-      _p._disposed || !identical(_p._states[descriptor.name]?.d, descriptor);
+      _p._disposed || !identical(_p._states[descriptor.name], this);
 
   @override
   void remove({String? key, Cause? cause}) {
@@ -101,6 +109,7 @@ final class _State implements IStateHandle {
 
   @override
   void dispose() {
+    if (_gone) return;
     _p._states.remove(descriptor.name);
     if (_p._own.remove(descriptor.name) == null) return;
     _p._ask({'op': 'undefine', 'name': descriptor.name});
@@ -127,9 +136,7 @@ final class _Fact implements IFactHandle {
   bool say(Object? payload, {String? id, Cause? cause}) {
     // Gone, or withdrawn with its owner: said nowhere, as in the host's
     // process.
-    if (_p._disposed || !identical(_p._facts[descriptor.name]?.d, descriptor)) {
-      return false;
-    }
+    if (_gone) return false;
     final speaker = _by ?? _p.who;
     cause ??= inReplyAs(speaker);
     final by = cause != null && !_p._ownAct(cause.by, speaker)
@@ -149,9 +156,13 @@ final class _Fact implements IFactHandle {
     return true;
   }
 
+  bool get _gone =>
+      _p._disposed || !identical(_p._facts[descriptor.name], this);
+
   @override
   void dispose() {
-    if (_p._facts.remove(descriptor.name) == null) return;
+    if (_gone) return;
+    _p._facts.remove(descriptor.name);
     _p._ask({'op': 'undefine', 'name': descriptor.name});
   }
 }

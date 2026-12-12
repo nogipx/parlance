@@ -7,6 +7,7 @@ import 'package:clock/clock.dart' show Clock;
 import 'package:rpc_dart/rpc_dart.dart';
 
 import '../participant/owner.dart';
+import '../participant/cleanup.dart';
 import '../participant/participant.dart';
 import '../participant/serving.dart';
 import '../registry/cancellation.dart' show untilCancelled;
@@ -434,9 +435,9 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
   /// commands that set them.
   List<Map<String, Object?>> _standing() => [
     for (final s in _states.values)
-      {'op': 'define', 'descriptor': s.d.toJson(), ..._asOf(s.as)},
+      {'op': 'define', 'descriptor': s.descriptor.toJson(), ..._asOf(s._by)},
     for (final f in _facts.values)
-      {'op': 'define', 'descriptor': f.d.toJson(), ..._asOf(f.as)},
+      {'op': 'define', 'descriptor': f.descriptor.toJson(), ..._asOf(f._by)},
     for (final c in _commands.values)
       {'op': 'define', 'descriptor': c.d.toJson(), ..._asOf(c.as)},
     for (final s in _streams.values)
@@ -448,7 +449,7 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
           'state': state,
           'key': ?key,
           'value': value,
-          ..._asOf(_states[state]?.as),
+          ..._asOf(_states[state]?._by),
         },
     for (final g in _guards.values) {'op': 'guard', 'id': g.id, ..._asOf(g.as)},
     ..._built.standing(),
@@ -482,10 +483,10 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
   /// Its own states, as it wrote them: name, key, value.
   final Map<String, Map<String?, Object?>> _own = {};
 
-  /// Its own states and facts, as defined, and which of its owners
-  /// defined each (`as`, null for itself): what a new session is given.
-  final Map<String, ({StateDescriptor d, Principal? as})> _states = {};
-  final Map<String, ({FactDescriptor d, Principal? as})> _facts = {};
+  /// Keep the active handles for rejoining and identity checks. A later
+  /// registration can reuse the same name and descriptor.
+  final Map<String, _State> _states = {};
+  final Map<String, _Fact> _facts = {};
   final Map<String, _Command> _commands = {};
   final Map<String, _DataSource> _streams = {};
   final Map<StreamLease, Principal> _data = {};
@@ -493,8 +494,7 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
   StreamLimits _dataLimits = const StreamLimits();
 
   /// Its guards and its owners', by the id the host knows them by.
-  final Map<String, ({String id, GuardCheck check, Principal? as})> _guards =
-      {};
+  final Map<String, _Guard> _guards = {};
 
   final Map<Principal, _OfOwner> _ofOwners = {};
 
@@ -949,10 +949,14 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
     Map<String, Object?> params, {
     String? id,
     Cause? cause,
-    Principal? as,
+    _OfOwner? owner,
     CancellationToken? cancel,
   }) async {
     _live();
+    final as = owner?.who;
+    if (owner != null && !owner._active) {
+      throw StateError('participant $as is gone');
+    }
     final c = _as(cause, as);
     // A query's handler may ask another query, never call a command.
     if (answeringQuery() != null && !_isQuery(command)) {
@@ -971,6 +975,8 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
     );
     // Cancelled before it went: it does not run.
     if (cancel?.isCancelled ?? false) return const CallCancelled();
+    // The owner may have been replaced while waiting for the mirror.
+    if (owner != null && !owner._active) return const CallCancelled();
     final r = await untilCancelled(
       _client.callAt(command, params, id: callId, parent: c?.parent, as: as),
       cancel,
@@ -1123,9 +1129,8 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
     _mayDefine(raw);
     final d = access.state(raw);
     _ask({'op': 'define', 'descriptor': d.toJson(), ..._asOf(as)});
-    _states[d.name] = (d: d, as: as);
     _own[d.name] = {};
-    return _State(this, d, as);
+    return _states[d.name] = _State(this, d, as);
   }
 
   @override
@@ -1174,8 +1179,7 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
     _mayDefine(raw);
     final d = access.fact(raw);
     _ask({'op': 'define', 'descriptor': d.toJson(), ..._asOf(as)});
-    _facts[d.name] = (d: d, as: as);
-    return _Fact(this, d, as: as);
+    return _facts[d.name] = _Fact(this, d, as: as);
   }
 
   /// A guard on its own commands, asked by the host in its turn (§10); a
@@ -1190,10 +1194,11 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
     // Taken, as in the host's process: added again, it would take the
     // place of its own guard here while the host keeps the first.
     if (_guards.containsKey(full)) throw StateError('guard $id exists');
-    _guards[full] = (id: id, check: check, as: as);
+    final guard = _guards[full] = _Guard(id, check, as);
     _ask({'op': 'guard', 'id': id, ..._asOf(as)});
     return Disposer(() {
-      if (_guards.remove(full) == null) return;
+      if (!identical(_guards[full], guard)) return;
+      _guards.remove(full);
       _ask({'op': 'unguard', 'id': id, ..._asOf(as)});
     });
   }
@@ -1215,13 +1220,13 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
   void _withdraw(Principal as) {
     bool mine(Principal? by) => by != null && by.isWithin(as);
     for (final e in [..._states.entries]) {
-      if (!mine(e.value.as)) continue;
+      if (!mine(e.value._by)) continue;
       _states.remove(e.key);
       _own.remove(e.key);
       _ask({'op': 'undefine', 'name': e.key});
     }
     for (final e in [..._facts.entries]) {
-      if (!mine(e.value.as)) continue;
+      if (!mine(e.value._by)) continue;
       _facts.remove(e.key);
       _ask({'op': 'undefine', 'name': e.key});
     }
@@ -1356,7 +1361,13 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
   Future<void> attach(Iterable<IOwner> owners) async {
     _live();
     final list = [...owners];
-    _group.attach(list);
+    try {
+      _group.attach(list);
+    } catch (_) {
+      // The group queued withdrawals for any words it had already defined.
+      await flush();
+      rethrow;
+    }
     final speakers = {
       for (final o in list) OwnerParticipant(o).participant.who,
     };
@@ -1423,10 +1434,11 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
     _retry = null;
     // Owners attached to it for its owners go too, as a local
     // participant's.
+    final cleanup = Cleanup();
     for (final o in [..._ofOwners.values]) {
-      o._group.dispose();
+      cleanup.run(o._group.dispose);
     }
-    _group.dispose();
+    cleanup.run(_group.dispose);
     for (final name in [
       ..._own.keys,
       ..._facts.keys,
@@ -1465,6 +1477,7 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
     // The endpoint made on a connection is its own; the connection, and an
     // endpoint given to [joinEndpoint], stay the caller's.
     if (_ownsEndpoint) await endpoint.close();
+    cleanup.finish();
   }
 
   // --- Asked by the host --------------------------------------------------

@@ -118,6 +118,22 @@ void main() {
     expect(late_, 2);
   });
 
+  test('withdrawal cancels a queued pull before replacement', () async {
+    final signal = StreamController<void>.broadcast(sync: true);
+    addTearDown(signal.close);
+    var pulls = 0;
+    lamp.follow(pull: () => pulls++, on: signal.stream);
+    attach();
+    signal.add(null);
+    p.dispose();
+    expect(signal.hasListener, isFalse);
+    final replacement = _Lamp(device);
+    final next = r.participant(const Principal('lamp'), owners: [replacement]);
+    await next.settle();
+    expect(pulls, 1);
+    expect(replacement.pulls, 1);
+  });
+
   test('what it lets go of goes with it', () async {
     attach();
     await r.dispose();

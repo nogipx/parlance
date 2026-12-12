@@ -17,6 +17,7 @@ import '../registry/words.dart';
 import '../registry/streams.dart';
 import '../view/view.dart';
 import 'owner.dart';
+import 'cleanup.dart';
 import 'participant.dart';
 
 /// Participants of a registry in this process (SPEC §22.1).
@@ -113,13 +114,15 @@ final Expando<Set<LocalParticipant>> _alive = Expando('alive');
 Set<LocalParticipant> _aliveIn(Registry r) => _alive[r] ??= () {
   final alive = <LocalParticipant>{};
   r.beforeDispose(() {
+    final cleanup = Cleanup();
     for (final p in [...alive].reversed) {
       if (p._end case final end?) {
-        end('the host ended', tell: false);
+        cleanup.run(() => end('the host ended', tell: false));
       } else {
-        p.dispose();
+        cleanup.run(p.dispose);
       }
     }
+    cleanup.finish();
   });
   return alive;
 }();
@@ -729,24 +732,24 @@ final class LocalParticipant implements IRawParticipant {
   @override
   void dispose() {
     if (_disposed) return;
-    _group.dispose();
+    final cleanup = Cleanup()..run(_group.dispose);
     _disposed = true;
     for (final c in [..._ofOwners.values].reversed) {
-      c.dispose();
+      cleanup.run(c.dispose);
     }
     for (final h in [..._handles].reversed) {
-      h.dispose();
+      cleanup.run(h.dispose);
     }
     _handles.clear();
     _forgetBuilt();
     _accessObserver?.dispose();
     if (_whole case final p?) {
       p._ofOwners.removeWhere((_, c) => c == this);
-      return;
+    } else {
+      _taken[_r]?.removeWhere((_, p) => p == this);
+      _alive[_r]?.remove(this);
     }
-    final taken = _taken[_r];
-    taken?.removeWhere((_, p) => p == this);
-    _alive[_r]?.remove(this);
+    cleanup.finish();
   }
 }
 

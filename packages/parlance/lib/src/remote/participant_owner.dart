@@ -7,11 +7,18 @@ final class _OfOwner implements IRawParticipant {
   _OfOwner(this._root, this.who);
   final RemoteParticipant _root;
 
+  bool get _active => !_root._disposed && identical(_root._ofOwners[who], this);
+
+  RemoteParticipant get _liveRoot {
+    if (!_active) throw StateError('participant $who is gone');
+    return _root;
+  }
+
   @override
   final Principal who;
 
   @override
-  IRawParticipant get whole => _root;
+  IRawParticipant get whole => _liveRoot;
 
   @override
   Set<String> get vocabularyNames => _root.vocabularyNames;
@@ -93,7 +100,7 @@ final class _OfOwner implements IRawParticipant {
     params,
     id: id,
     cause: cause,
-    as: who,
+    owner: this,
     cancel: cancel,
   );
 
@@ -127,6 +134,7 @@ final class _OfOwner implements IRawParticipant {
 
   @override
   void builtAgainst(Iterable<IWord> words, {String? from, Principal? target}) {
+    if (!_active) return;
     if (target != null) {
       GeneratedWords(
         participant: this,
@@ -140,7 +148,7 @@ final class _OfOwner implements IRawParticipant {
 
   @override
   IStateHandle defineState(StateDescriptor d, {Shape<Object?>? shape}) =>
-      _root._defineState(d, who);
+      _liveRoot._defineState(d, who);
 
   @override
   IHandle defineCommand(
@@ -149,7 +157,7 @@ final class _OfOwner implements IRawParticipant {
     WhyNot? whyNot,
     Shape<Object?>? params,
     Shape<Object?>? returns,
-  }) => _root._defineCommand(d, handler, whyNot, who);
+  }) => _liveRoot._defineCommand(d, handler, whyNot, who);
 
   @override
   IHandle defineQuery(
@@ -158,7 +166,7 @@ final class _OfOwner implements IRawParticipant {
     WhyNot? whyNot,
     Shape<Object?>? params,
     Shape<Object?>? returns,
-  }) => _root._defineCommand(d, handler, whyNot, who);
+  }) => _liveRoot._defineCommand(d, handler, whyNot, who);
 
   @override
   Stream<T> openStream<T>(
@@ -179,7 +187,7 @@ final class _OfOwner implements IRawParticipant {
     input: input,
     inputShape: inputShape,
     kind: kind,
-    as: who,
+    owner: this,
   );
 
   @override
@@ -190,21 +198,23 @@ final class _OfOwner implements IRawParticipant {
     Shape<Object?>? params,
     Shape<Object?>? item,
     Shape<Object?>? input,
-  }) => _root._defineStream(d, handler, whyNot, who);
+  }) => _liveRoot._defineStream(d, handler, whyNot, who);
 
   @override
   IFactHandle defineFact(FactDescriptor d, {Shape<Object?>? shape}) =>
-      _root._defineFact(d, who);
+      _liveRoot._defineFact(d, who);
 
   @override
   IHandle addGuard(String id, GuardCheck check) =>
-      _root._addGuard(id, check, who);
+      _liveRoot._addGuard(id, check, who);
 
   @override
-  void whyNotChanged(String command) => _root.whyNotChanged(command);
+  void whyNotChanged(String command) => _liveRoot.whyNotChanged(command);
 
   @override
-  void whyNotMayHaveChanged() => _root._checkWhyNot();
+  void whyNotMayHaveChanged() {
+    if (_active) _root._checkWhyNot();
+  }
 
   @override
   void batch(void Function() writes) => _root.batch(writes);
@@ -218,11 +228,16 @@ final class _OfOwner implements IRawParticipant {
   void sync() => _group.sync();
 
   @override
-  IRawParticipant ofOwner(String name) => _root._ofOwnerAs(who.ofOwner(name));
+  IRawParticipant ofOwner(String name) =>
+      _liveRoot._ofOwnerAs(who.ofOwner(name));
 
   @override
   void dispose() {
-    _group.dispose();
-    _root._withdraw(who);
+    if (!_active) return;
+    try {
+      _group.dispose();
+    } finally {
+      _root._withdraw(who);
+    }
   }
 }

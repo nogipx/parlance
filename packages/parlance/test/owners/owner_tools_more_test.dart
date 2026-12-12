@@ -225,6 +225,34 @@ void main() {
     }
   });
 
+  test('failed attach removes listeners and participant guards', () async {
+    final host = TestHost();
+    addTearDown(host.dispose);
+    const target = Principal('dial');
+    final dial = await host.join(
+      target,
+      vocabularies: [DialVocabulary.definition, RulesVocabulary.definition],
+    );
+    await dial.attach([_Dial(const Stream.empty())]);
+    final events = StreamController<int>.broadcast();
+    addTearDown(events.close);
+    final failure = StateError('initial pull');
+    final rules = _NoAgents()
+      ..listen(on: events.stream, onData: (_) {})
+      ..follow(pull: () => throw failure)
+      ..onDispose(() => throw StateError('cleanup'));
+    await expectLater(dial.attach([rules]), throwsA(same(failure)));
+    expect(events.hasListener, isFalse);
+    final agent = host.participant(const Principal('agent', 'a'));
+    final set = GeneratedWords(
+      participant: agent,
+      target: target,
+    ).command(DialCommand.set);
+    expect(await set.call((to: 3)), isA<CallDone<void>>());
+    await dial.attach([_NoAgents()]);
+    expect(await set.call((to: 3)), isA<CallRefused>());
+  });
+
   test('what it heard moves its command\'s status, unasked', () async {
     final r = Host();
     addTearDown(r.dispose);

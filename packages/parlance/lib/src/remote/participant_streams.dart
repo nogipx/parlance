@@ -100,7 +100,7 @@ extension on RemoteParticipant {
     Stream<Object?>? input,
     Shape<Object?>? inputShape,
     String kind = 'serverStream',
-    Principal? as,
+    _OfOwner? owner,
   }) {
     final lease = StreamLease();
     IHandle? cancelled;
@@ -113,6 +113,14 @@ extension on RemoteParticipant {
             'the subscription was cancelled',
           );
         }
+        // A lazy stream can outlive the owner that created it.
+        if (owner != null && !owner._active) {
+          throw const StreamFailure(
+            StreamFailureCode.unavailable,
+            'the stream owner was withdrawn',
+          );
+        }
+        final as = owner?.who;
         refuseInQuery('open stream $name');
         _mayOpenData(kind: kind);
         if ((kind != 'serverStream') != (input != null)) {

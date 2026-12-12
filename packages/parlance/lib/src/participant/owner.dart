@@ -9,6 +9,7 @@ import '../registry/words.dart'
     show ICommandWord, IFactOf, RawFact, WordSet, undoingOnThrow;
 import 'serving.dart';
 import 'serving.dart' as serving_ show apart, once;
+import 'cleanup.dart';
 import 'participant.dart';
 
 /// Handles to withdraw together: what an owner put in a registry.
@@ -32,10 +33,12 @@ final class _Handles implements IHandle {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    final cleanup = Cleanup();
     for (final h in _all.reversed) {
-      h.dispose();
+      cleanup.run(h.dispose);
     }
     _all.clear();
+    cleanup.finish();
   }
 }
 
@@ -181,7 +184,7 @@ final class _Core {
   }
 
   void dispose() {
-    handles.dispose();
+    final cleanup = Cleanup()..run(handles.dispose);
     group?._left(this);
     group = null;
     withdrawn = true;
@@ -190,8 +193,9 @@ final class _Core {
       participant = null;
       _ofParticipant[p]?.remove(this);
       // What it defined as its owner name goes with it.
-      p.dispose();
+      cleanup.run(p.dispose);
     }
+    cleanup.finish();
   }
 }
 
@@ -225,7 +229,8 @@ extension OwnerParticipant on IOwner {
 extension OwnerTools on IOwner {
   /// Runs [f] when the owner goes: what it holds of its own (a timer, a
   /// device), let go. What it defined through its participant goes by
-  /// itself.
+  /// itself. Cleanup continues after a callback throws, then reports the
+  /// first error. Callbacks run synchronously in reverse registration order.
   void onDispose(void Function() f) => _Core.of(this).handles.keep(_Done(f));
 
   /// Writes its states from what it keeps elsewhere (a model, a device):
@@ -443,21 +448,33 @@ final class OwnerGroup {
         c.attach(participant.raw.ofOwner(c.words!.name), this);
         _cores[o] = c;
       }
+      // Initial publication belongs to attachment. A failed pull must
+      // roll back the new owners' writes before withdrawing their words.
+      participant.batch(() {
+        for (final c in cores) {
+          c.sync();
+        }
+      });
     } catch (_) {
-      for (final o in attached.reversed) {
-        _end(o);
-      }
+      // Rollback must not replace the error that prevented attachment.
+      _release(attached.reversed);
       rethrow;
     }
-    _sync(cores);
   }
 
   /// Withdraws [owners], the last first: what one attached could not
-  /// define elsewhere (a guest's host refused it).
+  /// define elsewhere (a guest's host refused it). The refusal takes
+  /// precedence over any cleanup error.
   void withdraw(Iterable<IOwner> owners) {
-    for (final o in [...owners].reversed) {
-      if (_cores.containsKey(o)) _end(o);
+    _release([...owners].reversed.where(_cores.containsKey));
+  }
+
+  Cleanup _release(Iterable<IOwner> owners) {
+    final cleanup = Cleanup();
+    for (final owner in owners) {
+      cleanup.run(_Core.of(owner).dispose);
     }
+    return cleanup;
   }
 
   /// Writes what every owner has now, as one tick.
@@ -481,9 +498,6 @@ final class OwnerGroup {
     });
     if (error case final e?) Error.throwWithStackTrace(e, stack!);
   }
-
-  /// Withdraws [o].
-  static void _end(IOwner o) => _Core.of(o).dispose();
 
   /// [c] went: it is synced no more.
   void _left(_Core c) {
@@ -524,10 +538,7 @@ final class OwnerGroup {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
-    for (final o in [..._cores.keys].reversed) {
-      _end(o);
-    }
-    _cores.clear();
+    _release([..._cores.keys].reversed).finish();
   }
 }
 

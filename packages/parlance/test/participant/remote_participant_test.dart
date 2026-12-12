@@ -717,6 +717,126 @@ void main() {
     );
   });
 
+  test('old handles cannot write to or withdraw replacement words', () async {
+    final p = await join();
+    addTearDown(p.dispose);
+    final state = StateDescriptor(
+      'plugin/kittens/kittens.lamp',
+      type: const BoolType(),
+    );
+    final fact = FactDescriptor(
+      'plugin/kittens/kittens.purred',
+      type: const BoolType(),
+    );
+    final oldState = p.defineState(state);
+    final oldFact = p.defineFact(fact);
+    await p.flush();
+    oldState.dispose();
+    oldFact.dispose();
+    await p.flush();
+    p.defineState(state).set(true);
+    p.defineFact(fact);
+    await p.flush();
+    oldState.set(false);
+    oldState.remove();
+    final sent = oldFact.say(false);
+    oldState.dispose();
+    oldFact.dispose();
+    await p.flush();
+    expect(r.read(state.name), isTrue);
+    expect(r.factDescriptor(fact.name), isNotNull);
+    expect(sent, isFalse);
+    expect(r.recent(fact.name), isEmpty);
+  });
+
+  for (final remote in [false, true]) {
+    test(
+      'withdrawn owners cannot act through a replacement (remote: $remote)',
+      () async {
+        final IRawParticipant p = remote
+            ? await join()
+            : r.participant(
+                kittens,
+                vocabularies: [const WordSet.open('kittens')],
+              );
+        addTearDown(p.dispose);
+        final old = p.ofOwner('kittens');
+        final pending = old.openStream(
+          'plugin/kittens/kittens.events',
+          const {},
+          const PlainShape(RecordType({})),
+          const PlainShape(IntType()),
+        );
+        old.dispose();
+        final current = p.ofOwner('kittens');
+        final state = StateDescriptor('kittens.lamp', type: const BoolType());
+        expect(() => old.defineState(state), throwsStateError);
+        expect(() => old.addGuard('stop', (_) => 'old'), throwsStateError);
+        await expectLater(
+          Future.sync(() => old.call('plugin/kittens/kittens.turn', {})),
+          throwsStateError,
+        );
+        await expectLater(
+          pending,
+          emitsError(
+            isA<StreamFailure>().having(
+              (e) => e.code,
+              'code',
+              StreamFailureCode.unavailable,
+            ),
+          ),
+        );
+        current.defineState(state).set(true);
+        await p.settle();
+        expect(r.read('plugin/kittens/kittens.lamp'), isTrue);
+      },
+    );
+  }
+
+  test('a pending call stays with its original owner until dispatch', () async {
+    final p = await join();
+    addTearDown(p.dispose);
+    const name = 'plugin/kittens/kittens.turn';
+    var calls = 0;
+    p.defineCommand(CommandDescriptor(name, callers: Callers.anyone), (_) {
+      calls++;
+      return null;
+    });
+    await p.settle();
+    final old = p.ofOwner('kittens');
+    final pending = old.call(name, {});
+    old.dispose();
+    final current = p.ofOwner('kittens');
+    expect(await pending, isA<CallCancelled>());
+    expect(calls, 0);
+    expect((await current.call(name, {})).ok, isTrue);
+    expect(calls, 1);
+  });
+
+  test('a withdrawn owner cannot remove a replacement guard', () async {
+    final p = await join();
+    addTearDown(p.dispose);
+    final old = p.ofOwner('kittens');
+    final guard = old.addGuard('stop', (_) => 'old');
+    await p.flush();
+    old.dispose();
+    await p.flush();
+    final current = p.ofOwner('kittens');
+    const name = 'plugin/kittens/kittens.stop';
+    current.defineCommand(
+      CommandDescriptor(name, callers: Callers.only(['user'])),
+      (_) => null,
+    );
+    current.addGuard('stop', (_) => 'current');
+    await p.flush();
+    guard.dispose();
+    await p.flush();
+    expect((await r.call(name, {}, by: crew)).why, contains('current'));
+    old.dispose();
+    await p.flush();
+    expect(r.commandDescriptor(name), isNotNull);
+  });
+
   test('going, it withdraws its words', () async {
     final p = await join();
     p.attach([Lamps()]);
@@ -914,7 +1034,8 @@ void main() {
       shouldReconnect: (_) => false,
     );
     final p = await RemoteParticipant.join(connection!);
-    final lamps = Lamps();
+    final lamps = Lamps()
+      ..onDispose(() => throw ArgumentError('secondary cleanup failure'));
     final told = <ParticipantError>[];
     p.errors.listen(told.add);
     await expectLater(p.attach([lamps]), throwsStateError);
