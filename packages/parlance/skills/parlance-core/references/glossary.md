@@ -143,7 +143,7 @@ Every term the package uses, what it means, and where its contract is (§n, as i
 - **`parlanceTools`**: the curated tools: `targets`, `describe`, `read`, `call`, `recent_facts`, `why`; with `commandTools`, a tool per command too.
 - **`McpTool.typed`**: a host's own tool, its JSON Schema derived from a `RecordShape`.
 - **`McpSocketServer`**: agents on a Unix socket (`parlance_mcp/io.dart`); `toolsChanged()` reaches every session.
-- **`parlance-mcp`**: an agent's participant across a connection as a stdio server; the package `parlance_mcp`.
+- **`parlance-mcp`**: the collector in `parlance_mcp`. Apps connect over WebSocket and agents use authenticated Streamable HTTP.
 - **Participant** (§22): a part of the app as it speaks, through `IParticipant`: one principal (`who`), words defined only in its `vocabularies`, written and said as itself; made by `main` (`host.participant`), so the part never holds the registry.
 - **Participant rights** (§22.2): `define` (a further check on its words), `speakFor` (facts on someone's behalf).
 - **Access by default** (§22.2): `WordAccess(readers:, callers:)`, the readers and callers of a participant's words when a word does not say; a word's own replaces it whole.

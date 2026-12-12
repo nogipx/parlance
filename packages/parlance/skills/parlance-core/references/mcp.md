@@ -4,7 +4,7 @@ Part of the contract the code and its tests follow; sections keep their numbers 
 
 ## 16. Agents
 
-The package `parlance_mcp` serves the registry to agents over MCP (a consumer of the words, not a part of their language) (JSON-RPC 2.0, one message a line: stdio, or a socket carrying it so).
+The package `parlance_mcp` serves the registry to agents over MCP (a consumer of the words, not a part of their language) using JSON-RPC 2.0. The collector in this checkout serves Streamable HTTP.
 
 **An agent is a participant** (§22): the tools work on its `IParticipant`, `parlanceTools(p)`, made by `main` in the host's process (`host.participant(agent)`) or joined across a connection (`Host.join`, where the host's session decides the principal). The tools are curated, not one per command. MCP implements only protocol `2025-06-18`:
 
@@ -24,17 +24,25 @@ They answer the same here and across a connection, and say so where they cannot:
 - A read after a call reads what it wrote: a participant's call answers once its view has reached what the call wrote (§14).
 - A state is read by name (`fetch`, §20): across a connection the participant keeps it from then on, so the next read answers at once; it counts as the agent's use of the word (§6.8).
 - While the registry cannot be reached (`synced` false), `read` says so rather than answer what was there last.
-- Every call the tools make has an id; a `timedOut` or `lost` answer tells the agent to call again with it, and that it does not run twice.
+- Every call the tools make has an id; a `timedOut` or `lost` answer tells the agent to call again with it, within the same host’s command deduplication window. After eviction or restart, check the domain outcome before retrying.
 - Tool descriptions hold only what changes with the catalog. Whether a command can run now is asked when `describe` runs, never written into a tool's description.
 
 The session asks for the tools once and again after `toolsChanged()` (or when asking failed), and answers each message when it is done: a long call holds no other back.
 
 `parlance-mcp` starts a collector. Each app uses `CollectorHost` to serve its chosen principal over an outbound WebSocket and stream its logs.
 
-Choose the agent connection for the collector you run.
+Open Parlance Console on macOS, or run `fvm dart run bin/parlance_mcp.dart`
+from this checkout’s `packages/parlance_mcp` directory. The agent connects to
+`http://127.0.0.1:9501/mcp` with the bearer token stored in
+`~/.parlance/mcp-token`. Keep that credential private. `--mcp-port` selects
+the agent port. SSE carries tool list changes. Apps and log producers use
+the separate WebSocket listener at `ws://127.0.0.1:9500` by default.
+Native embedders can use `LocalCollector.open(directory)` from
+`package:parlance_mcp/io.dart` and close it when done.
 
-- With `parlance_mcp 0.5.0`, start the collector with its required `--socket` option, for example `parlance-mcp --socket "$HOME/.parlance/mcp.sock"`. Connect the agent to that Unix socket.
-- With a collector whose `--help` lists `--mcp-port`, connect over Streamable HTTP. The default URL is `http://127.0.0.1:9501/mcp`. Use the bearer token from `~/.parlance/mcp-token`.
+For an independently installed binary, check its `--help` before assuming
+this transport. Older builds with a required `--socket` use a Unix socket.
+Do not infer the transport from the package version alone.
 
 The `hosts` tool lists live session prefixes. The collector advertises each host's inspection tools and, when that host enables `commandTools`, its permitted commands. Disconnect removes its tools. Buffered logs remain available through `rpc_log_sources` and `rpc_log_get_logs`.
 

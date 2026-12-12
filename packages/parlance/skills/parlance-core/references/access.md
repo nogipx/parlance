@@ -1,6 +1,6 @@
 # Host access policy and unexpected-dependency diagnostics
 
-Approved implementation contract. Host.setAccess(address:, access:) installs an
+Host.setAccess(address:, access:) installs an
 immutable field-wise override for an exact WordAddress. Host.clearAccess restores
 the declared policy. Precedence: host field override, annotation, participant
 default, existing implicit access. Selector maps replace as a whole. Null inherits;
@@ -8,6 +8,32 @@ an empty Callers denies everyone. Commands, queries and input streams use caller
 states, facts and server streams use readers. Only the host mutates policies.
 Overrides may precede publication, survive re-publication/reconnect of the same
 target, and end with their host or explicit clearing.
+
+## Reserve a principal at registration
+
+Since 0.4.2, the host may reserve a principal locally and across RPC.
+
+```dart
+const manager = Principal('module', 'manager');
+final authority = Object();
+final host = Host(
+  reservedPrincipal: (who) => who == manager,
+  registrationAuthority: authority,
+);
+final participant = host.registerParticipant(
+  manager,
+  registrationAuthority: authority,
+);
+```
+
+For a remote session use `host.serveParticipant(manager, endpoint,
+registrationAuthority: authority)` instead. Keep the object in trusted host
+code. The host checks object identity before registering either kind of
+participant. Omitting the host authority blocks every matching registration.
+Ordinary `participant` and `serve` pass no authority, so a matching principal
+raises `StateError`. The predicate can match a whole kind or one exact identity.
+Registration controls who can join. Publication grants, participant access
+and the publisher's readers and callers still apply separately.
 
 ## What a guest may use
 
