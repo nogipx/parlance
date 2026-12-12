@@ -106,21 +106,23 @@ final class RemoteSession extends ParlanceContractPeer
        registry = registryOf(participant),
        principal = participant.who,
        _owner = ParlanceOwnerContractPeerCaller(endpoint),
-       _p = participant {
+       _participant = participant {
     this.log = (log ?? registry.log.child('sessions')).withData({
       'session': this.session,
       'principal': principal.selector,
     });
     _catalogCarry = registry.catalogChanges.listen((c) {
       if (c is DescriptorAdded || c is DescriptorRemoved) {
-        if (_askedStates != null || _askedFacts != null) _carry(_subscription);
+        if (_askedStates != null || _askedFacts != null) {
+          _carry(_subscriptionId);
+        }
       }
     });
-    _accessChanged = registry.accessUpdatesFor(principal).listen((words) {
+    _accessSubscription = registry.accessUpdatesFor(principal).listen((words) {
       for (final feed in _feeds.toList()) {
         feed.policyChanged();
       }
-      _carry(_subscription, told: true, refresh: true);
+      _carry(_subscriptionId, told: true, refresh: true);
       for (final word in words) {
         if ((_askedStates?.contains(word) ??
                 registry.stateDescriptor(word) != null) ||
@@ -136,7 +138,7 @@ final class RemoteSession extends ParlanceContractPeer
     });
     // The connection lost, its transport ends (rpc_dart closes it then):
     // the session ends with it, nothing closing it by hand.
-    _gone = endpoint.transport.incomingMessages.listen(
+    _transportSubscription = endpoint.transport.incomingMessages.listen(
       (_) {},
       onDone: _connectionGone,
       onError: (Object _) => _connectionGone(),
@@ -144,9 +146,95 @@ final class RemoteSession extends ParlanceContractPeer
     );
   }
 
-  StreamSubscription<Object?>? _gone;
-  StreamSubscription<Set<String>>? _accessChanged;
+  /// Grace period for an owner to return a late result before it is lost (SPEC §9).
+  static const lateEnds = Duration(minutes: 5);
+
+  /// The host's registry it serves.
+  final Registry registry;
+
+  // Local publications use the same rights as the connected participant.
+  final LocalParticipant _participant;
+
+  /// The participant's side, serving the session's commands.
+  final ParlanceOwnerContractPeerCaller _owner;
+
+  /// Who the session acts for; fixed when the host accepted the connection.
+  final Principal principal;
+
+  /// Its id, as the host accepted the connection.
+  final String session;
+
+  /// Advertised current protocol features; tests may omit one to verify refusal.
+  final Set<String> features;
+
+  /// Resource limits enforced for this session (SPEC §14).
+  final SessionLimits limits;
+
+  /// Logs connection lifecycle events and denied requests.
+  late final LogScope log;
+
+  // Session lifetime
+  StreamSubscription<Object?>? _transportSubscription;
+  StreamSubscription<Set<String>>? _accessSubscription;
+  bool _closed = false;
+  final Completer<void> _ended = Completer();
+
+  // SessionLimits.stateBytes covers values by key, descriptors and emitted payloads.
+  final Map<String, Map<String?, int>> _valueBytes = {};
+  final Map<String, int> _wordBytes = {};
+  int _bytesHeld = 0;
+
+  // Outstanding calls survive disconnects so a retry can recover the result.
+  int _pendingCallCount = 0;
+  final Map<String, CancellationToken> _cancels = {};
+
+  // Calls currently handled by the remote owner.
+  final Map<String, CommandCall> _serving = {};
+
+  // Keep a bounded set of call IDs that this session may cite as parents.
+  final Set<String> _servedParents = {};
+  int _servedParentBytes = 0;
+
+  final Map<String, IStateHandle> _states = {};
+  final Map<String, IFactHandle> _facts = {};
+  final Map<String, IHandle> _commands = {};
+  final Map<String, IHandle> _streams = {};
+
+  // Publication metadata and guards
+  final Map<String, Principal> _definedBy = {};
+  final Map<String, String> _unavailable = {};
+  final Map<String, IHandle> _guards = {};
+
+  final Set<StreamLease> _streamLeases = {};
+  final Set<StreamLease> _servedStreams = {};
+  final Map<String, StreamCall> _servingData = {};
+
+  // Requested subscriptions. Null means all words in that category.
+  Set<String>? _askedStates;
+  Set<String>? _askedFacts;
+
+  // Effective subscriptions after applying access policy.
+  Set<String>? _stateFilter;
+  Set<String>? _factFilter;
   Set<String> _readableStates = {};
+
+  // Snapshots and value updates identify the subscription they satisfy.
+  int _subscriptionId = 0;
+
+  // Include facts requested through recent history.
+  final Set<String> _recentFactNames = {};
+
+  /// The feeds open now; a feed gets items and catch-ups once listened to.
+  final Set<_Feed> _feeds = {};
+
+  // The mirror must reach this sequence before a reply can be observed.
+  int _requiredSeq = 0;
+
+  StreamSubscription<CatalogChange>? _catalogCarry;
+  StreamSubscription<CatalogChange>? _catalogUse;
+
+  // A null handle reserves a name until its descriptor arrives (SPEC §6.8).
+  final Map<String, IHandle?> _listening = {};
 
   void _opened() {
     if (log.isEnabled(RpcLogLevel.info)) log.info('session opened');
@@ -157,34 +245,11 @@ final class RemoteSession extends ParlanceContractPeer
   void _unregistered() {
     _closed = true;
     unawaited(_catalogCarry?.cancel());
-    unawaited(_accessChanged?.cancel());
-    unawaited(_gone?.cancel());
+    unawaited(_accessSubscription?.cancel());
+    unawaited(_transportSubscription?.cancel());
   }
 
   void _connectionGone() => _end('its connection went', tell: false);
-
-  /// Where the session logs: when it opens and ends, what it was denied;
-  /// the registry's `sessions` unless given.
-  late final LogScope log;
-
-  /// The host's registry it serves.
-  final Registry registry;
-
-  /// How long past its deadline a call of the session's own command waits
-  /// for the owner's late end (SPEC §9): after it, the call ends `lost`.
-  static const lateEnds = Duration(minutes: 5);
-
-  /// How much the part across may hold here (SPEC §14): what it asks past
-  /// them is refused, the rest it holds staying.
-  final SessionLimits limits;
-
-  /// The bytes of each value it holds, by state and key; of each word's
-  /// descriptor; and of the payloads it said, which
-  /// are not given back while the session lives. Their sum is what
-  /// [SessionLimits.stateBytes] bounds.
-  final Map<String, Map<String?, int>> _bytes = {};
-  final Map<String, int> _wordBytes = {};
-  int _bytesHeld = 0;
 
   /// Refuses what would put the session past [SessionLimits.stateBytes];
   /// [what] is the arriving weight.
@@ -197,60 +262,18 @@ final class RemoteSession extends ParlanceContractPeer
     }
   }
 
-  /// Its calls the registry has not answered yet.
-  int _calling = 0;
-
-  /// What cancels each of them, by the id the part across gave it: its
-  /// `cancel`. Its connection going cancels none, so one it retries by id
-  /// once it joins again answers how the call ended.
-  final Map<String, CancellationToken> _cancels = {};
-
   /// What it asks past [limits], refused.
   static Never _exhausted(String why) =>
       throw RpcStatusException(RpcStatus.resourceExhausted, why);
 
-  /// Advertised current protocol features; tests may omit one to verify refusal.
-  final Set<String> features;
-
-  /// Who the session acts for; fixed when the host accepted the connection.
-  final Principal principal;
-
-  /// Its id, as the host accepted the connection.
-  final String session;
-
-  /// The session as a participant in this process: what it defines, writes
-  /// and says goes through it, in its vocabularies and with its rights.
-  final LocalParticipant _p;
-
   /// The vocabularies its participant defines in.
-  Set<String> get vocabularies => _p.vocabularyNames;
+  Set<String> get vocabularies => _participant.vocabularyNames;
 
   /// What its participant may do beyond defining.
-  ParticipantRights get rights => _p.rights;
-
-  /// The participant's side, serving the session's commands.
-  final ParlanceOwnerContractPeerCaller _owner;
-
-  final Map<String, IStateHandle> _states = {};
-  final Map<String, IFactHandle> _facts = {};
-  final Map<String, IHandle> _commands = {};
-  final Map<String, IHandle> _streams = {};
-  final Set<StreamLease> _data = {};
-  final Set<StreamLease> _servedData = {};
-  final Map<String, StreamCall> _servingData = {};
+  ParticipantRights get rights => _participant.rights;
 
   StreamLimits get _dataLimits =>
       registry.limits.streams.restrict(limits.streams);
-
-  /// Why each of its commands cannot run now, as the participant told.
-  final Map<String, String> _unavailable = {};
-
-  /// Its guards, asked across the connection.
-  final Map<String, IHandle> _guards = {};
-
-  /// The calls of its commands it is serving now, by id.
-  final Map<String, CommandCall> _serving = {};
-  bool _closed = false;
 
   void _open() {
     if (_closed) {
@@ -262,11 +285,6 @@ final class RemoteSession extends ParlanceContractPeer
     if (log.isEnabled(RpcLogLevel.info)) log.info('denied', data: {'why': why});
     throw RpcStatusException(RpcStatus.permissionDenied, why);
   }
-
-  /// The cause of what the session does: following from [parent] (a call
-  /// it serves, or a fact the registry still keeps), else a new chain.
-  final Set<String> _servedParents = {};
-  int _servedParentBytes = 0;
 
   void _rememberParent(String id) {
     final budget = registry.limits.retainBytes.clamp(0, 64 << 10);
@@ -318,7 +336,7 @@ final class RemoteSession extends ParlanceContractPeer
     // A copy that settles waits to reach the seq told here: its feeds are
     // told the ticks they were not sent went by, as after a call.
     final seq = registry.seq;
-    if (seq > _owed) _owed = seq;
+    if (seq > _requiredSeq) _requiredSeq = seq;
     for (final f in [..._feeds]) {
       if (f.listened) f.catchUp(seq);
     }
@@ -329,12 +347,12 @@ final class RemoteSession extends ParlanceContractPeer
       'features': [...features],
       'streamLimits': streamLimitsToJson(_dataLimits),
       'principal': principal.toJson(),
-      'vocabularies': [..._p.vocabularyNames],
+      'vocabularies': [..._participant.vocabularyNames],
       // Who may read and call its words by default, as the host said: the
       // part across fills its words' descriptors so.
       'defaults': {
-        'read': ?_p.access.readers?.toJson(),
-        'call': ?_p.access.callers?.toJson(),
+        'read': ?_participant.access.readers?.toJson(),
+        'call': ?_participant.access.callers?.toJson(),
       },
     });
   }
@@ -370,14 +388,14 @@ final class RemoteSession extends ParlanceContractPeer
         'the host does not support this stream type',
       );
     }
-    final active = _data.length - _servedData.length;
+    final active = _streamLeases.length - _servedStreams.length;
     if (_dataLimits.subscriptions case final max? when active >= max) {
       throw const StreamFailure(
         StreamFailureCode.resourceExhausted,
         'too many incoming stream operations',
       );
     }
-    _data.add(lease);
+    _streamLeases.add(lease);
   }
 
   Stream<Object?> _receiveData(
@@ -391,7 +409,7 @@ final class RemoteSession extends ParlanceContractPeer
     limits: _dataLimits,
     context: context,
     admit: (lease) => _admitData(lease, kind),
-    release: _data.remove,
+    release: _streamLeases.remove,
   );
 
   Stream<Object?> _openData(
@@ -432,7 +450,7 @@ final class RemoteSession extends ParlanceContractPeer
       lifetime: lease,
       onClosed: () {
         expiry?.dispose();
-        if (lifetime == null) _data.remove(lease);
+        if (lifetime == null) _streamLeases.remove(lease);
       },
     );
   }
@@ -476,25 +494,6 @@ final class RemoteSession extends ParlanceContractPeer
     return WireJson(explanation.toJson());
   }
 
-  /// What the session's feeds carry ([onSubscribe]): these states and
-  /// facts; null for all of them.
-  Set<String>? _stateFilter;
-  Set<String>? _factFilter;
-
-  /// How many times the session subscribed; a feed's `values` item and its
-  /// snapshot carry the number it follows.
-  int _subscription = 0;
-
-  /// The facts the session read the recent of.
-  final Set<String> _read = {};
-
-  /// The feeds open now; a feed gets items and catch-ups once listened to.
-  final Set<_Feed> _feeds = {};
-
-  /// The highest seq a call of the session answered at: what its mirror
-  /// waits to reach before the call returns there.
-  int _owed = 0;
-
   /// The states the session's feeds carry; null for all.
   Set<String>? get states =>
       _stateFilter == null ? null : Set.unmodifiable(_stateFilter!);
@@ -511,7 +510,7 @@ final class RemoteSession extends ParlanceContractPeer
                   if (d is FactDescriptor && _reads(d.name)) d.name,
               ])
           .any(fact) ||
-      _read.any(fact);
+      _recentFactNames.any(fact);
 
   /// Whether the session may read state [name]'s values, or hear fact
   /// [name] (its `readers`).
@@ -588,7 +587,7 @@ final class RemoteSession extends ParlanceContractPeer
     }
     _askedStates = request.states?.toSet();
     _askedFacts = request.facts?.toSet();
-    final n = ++_subscription;
+    final n = ++_subscriptionId;
     _carry(n, told: true);
     return WireJson({
       'subscription': n,
@@ -599,11 +598,6 @@ final class RemoteSession extends ParlanceContractPeer
       ],
     });
   }
-
-  /// The exact word addresses subscribed to. Null: everything.
-  Set<String>? _askedStates;
-  Set<String>? _askedFacts;
-  StreamSubscription<CatalogChange>? _catalogCarry;
 
   List<Map<String, Object?>> _stateValues(String name) => [
     for (final entry in registry.readAll(name).entries)
@@ -650,13 +644,6 @@ final class RemoteSession extends ParlanceContractPeer
       ? b == null
       : b != null && a.length == b.length && a.containsAll(b);
 
-  /// What the session listens to, by the names it gave: counted as its use
-  /// of each word (SPEC §6.8), from one subscription to the next.
-  /// A name with no word yet is kept as null, and counted once its word
-  /// comes ([_catalogChanged]).
-  final Map<String, IHandle?> _listening = {};
-  StreamSubscription<CatalogChange>? _catalogUse;
-
   void _listenTo(Set<String> names) {
     for (final gone in [..._listening.keys.where((n) => !names.contains(n))]) {
       _listening.remove(gone)?.dispose();
@@ -697,7 +684,7 @@ final class RemoteSession extends ParlanceContractPeer
     // get this one's answer.
     // The session for one of its owners calls as that owner (SPEC §22.3).
     final by = _actingAs(request.as).who;
-    if (limits.calls case final max? when _calling >= max) {
+    if (limits.calls case final max? when _pendingCallCount >= max) {
       registry.observeDecision(
         operation: '${principal.selector}#${request.id}',
         word: request.command,
@@ -715,7 +702,7 @@ final class RemoteSession extends ParlanceContractPeer
         seq: registry.seq,
       );
     }
-    _calling++;
+    _pendingCallCount++;
     final cancel = CancellationToken();
     _cancels[request.id] = cancel;
     final CallResult<Object?> result;
@@ -729,11 +716,11 @@ final class RemoteSession extends ParlanceContractPeer
         cancel: cancel,
       );
     } finally {
-      _calling--;
+      _pendingCallCount--;
       if (identical(_cancels[request.id], cancel)) _cancels.remove(request.id);
     }
     final seq = registry.seq;
-    if (seq > _owed) _owed = seq;
+    if (seq > _requiredSeq) _requiredSeq = seq;
     for (final f in [..._feeds]) {
       if (f.listened) f.catchUp(seq);
     }
@@ -755,7 +742,7 @@ final class RemoteSession extends ParlanceContractPeer
     if (!registry.checkRead(principal, request.fact)) {
       _deny(_unreadable(request.fact));
     }
-    _read.add(request.fact);
+    _recentFactNames.add(request.fact);
     registry.usedBy(request.fact, principal);
     return WireJson({
       'facts': [
@@ -846,13 +833,13 @@ final class RemoteSession extends ParlanceContractPeer
   /// session itself for none. Anything but an owner of its principal is
   /// refused.
   LocalParticipant _actingAs(Object? as) {
-    if (as == null) return _p;
+    if (as == null) return _participant;
     final who = _principal(as);
-    if (who == principal) return _p;
+    if (who == principal) return _participant;
     if (who.owner.isEmpty || who.parent != principal) {
       _deny('$who is no owner of $principal');
     }
-    return _p.ofOwner(who.owner);
+    return _participant.ofOwner(who.owner);
   }
 
   Map<String, Object?> _op(Map<String, Object?> m) {
@@ -941,18 +928,15 @@ final class RemoteSession extends ParlanceContractPeer
     }
   }
 
-  /// Who defined each of its words: the session, or one of its owners.
-  final Map<String, Principal> _definedBy = {};
-
   /// Refuses [acting] what [by] has, unless it is [by], or the session's
   /// whole, which acts for each of its owners.
   void _mayTouch(Principal by, LocalParticipant? acting, String what) {
-    final who = (acting ?? _p).who;
+    final who = (acting ?? _participant).who;
     if (who != by && who != principal) _deny('$what is $by\'s, not $who\'s');
   }
 
   void _define(Descriptor d, [LocalParticipant? acting]) {
-    final p = acting ?? _p;
+    final p = acting ?? _participant;
     late final WordAddress address;
     try {
       address = WordAddress.parse(d.name);
@@ -1028,7 +1012,7 @@ final class RemoteSession extends ParlanceContractPeer
     }
     _definedBy.remove(name);
     _unavailable.remove(name);
-    for (final b in (_bytes.remove(name) ?? const {}).values) {
+    for (final b in (_valueBytes.remove(name) ?? const {}).values) {
       _bytesHeld -= b;
     }
     _bytesHeld -= _wordBytes.remove(name) ?? 0;
@@ -1050,8 +1034,8 @@ final class RemoteSession extends ParlanceContractPeer
       }
       _deny('$state is not the session\'s own');
     }
-    final cause = _cause(parent: parent, by: (acting ?? _p).who);
-    final had = _bytes[state]?[key] ?? 0;
+    final cause = _cause(parent: parent, by: (acting ?? _participant).who);
+    final had = _valueBytes[state]?[key] ?? 0;
     final weight = remove ? 0 : jsonWeight(value) + (key?.length ?? 0);
     if (limits.stateBytes case final max?
         when weight > had && _bytesHeld - had + weight > max) {
@@ -1069,9 +1053,9 @@ final class RemoteSession extends ParlanceContractPeer
       );
       _bytesHeld += weight - had;
       if (remove) {
-        _bytes[state]?.remove(key);
+        _valueBytes[state]?.remove(key);
       } else {
-        (_bytes[state] ??= {})[key] = weight;
+        (_valueBytes[state] ??= {})[key] = weight;
       }
     } on TypeMismatch catch (e) {
       throw RpcStatusException(RpcStatus.invalidArgument, '$e');
@@ -1088,7 +1072,7 @@ final class RemoteSession extends ParlanceContractPeer
     String? parent,
     LocalParticipant? acting,
   }) {
-    final p = acting ?? _p;
+    final p = acting ?? _participant;
     final sayer = _facts[fact];
     if (sayer == null) {
       if (registry.factDescriptor(fact) == null) {
@@ -1129,7 +1113,7 @@ final class RemoteSession extends ParlanceContractPeer
   /// A guard of the session's or one of its owners', on its commands only, asked in
   /// its turn: the participant judges the call. Known as `<acting>/<id>`.
   void _guard(String id, {LocalParticipant? acting}) {
-    final p = acting ?? _p;
+    final p = acting ?? _participant;
     final full = p.guardId(id);
     if (limits.guards case final max?
         when _guards.length >= max && !_guards.containsKey(full)) {
@@ -1156,7 +1140,7 @@ final class RemoteSession extends ParlanceContractPeer
 
   Stream<Object?> _serveData(StreamCall c) {
     if (_dataLimits.subscriptions case final max?
-        when _servedData.length >= max) {
+        when _servedStreams.length >= max) {
       throw const StreamFailure(
         StreamFailureCode.resourceExhausted,
         'too many subscriptions served by this session',
@@ -1165,8 +1149,8 @@ final class RemoteSession extends ParlanceContractPeer
     _servingData[c.id] = c;
     _rememberParent(c.id);
     final lease = StreamLease();
-    _data.add(lease);
-    _servedData.add(lease);
+    _streamLeases.add(lease);
+    _servedStreams.add(lease);
     final rpcCancel = RpcCancellationToken();
     final cancelled = c.expired.onCancel(() {
       lease.token.cancel();
@@ -1202,8 +1186,8 @@ final class RemoteSession extends ParlanceContractPeer
         cancelled.dispose();
         _servingData.remove(c.id);
         rpcCancel.cancel();
-        _data.remove(lease);
-        _servedData.remove(lease);
+        _streamLeases.remove(lease);
+        _servedStreams.remove(lease);
       },
     );
   }
@@ -1251,8 +1235,6 @@ final class RemoteSession extends ParlanceContractPeer
   @override
   Principal get who => principal;
 
-  final Completer<void> _ended = Completer();
-
   @override
   Future<void> get ended => _ended.future;
 
@@ -1274,7 +1256,7 @@ final class RemoteSession extends ParlanceContractPeer
         why,
       ),
     );
-    for (final lease in [..._data]) {
+    for (final lease in [..._streamLeases]) {
       lease.end(
         StreamFailure(
           tell
@@ -1284,15 +1266,15 @@ final class RemoteSession extends ParlanceContractPeer
         ),
       );
     }
-    _data.clear();
+    _streamLeases.clear();
     _ended.complete();
     if (log.isEnabled(RpcLogLevel.info)) {
       log.info('session ended', data: {'why': why});
     }
     unawaited(_catalogUse?.cancel());
     unawaited(_catalogCarry?.cancel());
-    unawaited(_accessChanged?.cancel());
-    unawaited(_gone?.cancel());
+    unawaited(_accessSubscription?.cancel());
+    unawaited(_transportSubscription?.cancel());
     for (final h in [
       ..._commands.values,
       ..._streams.values,
@@ -1311,7 +1293,7 @@ final class RemoteSession extends ParlanceContractPeer
     _guards.clear();
     _unavailable.clear();
     _listenTo(const {});
-    _p.dispose();
+    _participant.dispose();
     // Its feeds end: nothing more goes to a session that ended.
     final last = tell ? WireFeedItem('ended', {'why': why}) : null;
     for (final f in [..._feeds]) {

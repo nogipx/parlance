@@ -5,7 +5,12 @@ part of 'participant.dart';
 /// (`as`).
 final class _OfOwner implements IRawParticipant {
   _OfOwner(this._root, this.who);
+
   final RemoteParticipant _root;
+
+  @override
+  final Principal who;
+  late final OwnerGroup _group = OwnerGroup(this);
 
   bool get _active => !_root._disposed && identical(_root._ofOwners[who], this);
 
@@ -13,9 +18,6 @@ final class _OfOwner implements IRawParticipant {
     if (!_active) throw StateError('participant $who is gone');
     return _root;
   }
-
-  @override
-  final Principal who;
 
   @override
   IRawParticipant get whole => _liveRoot;
@@ -228,8 +230,6 @@ final class _OfOwner implements IRawParticipant {
 
   @override
   Future<void> settle() => _root.settle();
-
-  late final OwnerGroup _group = OwnerGroup(this);
 
   @override
   void sync() => _group.sync();

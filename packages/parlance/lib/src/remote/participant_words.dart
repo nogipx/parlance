@@ -40,8 +40,8 @@ final class _Command implements _CheckedWord {
 }
 
 final class _State implements IStateHandle {
-  _State(this._p, this.descriptor, this._by);
-  final RemoteParticipant _p;
+  _State(this._participant, this.descriptor, this._by);
+  final RemoteParticipant _participant;
 
   /// The owner that defined it; null for the participant itself.
   final Principal? _by;
@@ -59,11 +59,11 @@ final class _State implements IStateHandle {
     // withdrawn writes of a word it no longer has: code still running when
     // it went is let go quietly, as in the host's process.
     if (_gone) return;
-    final c = _p._as(cause, _by);
+    final c = _participant._as(cause, _by);
     _checkKey(key);
     // Refused here, as in the host's process, not later in errors.
     final v = freezeJson(descriptor.type.check(value));
-    _p._ask({
+    _participant._ask({
       'op': 'set',
       'state': descriptor.name,
       'key': ?key,
@@ -71,29 +71,30 @@ final class _State implements IStateHandle {
       ...RemoteParticipant._causeOf(c),
       ...RemoteParticipant._asOf(_by),
     });
-    _p._changing(descriptor.name, key);
-    (_p._own[descriptor.name] ??= {})[key] = v;
+    _participant._changing(descriptor.name, key);
+    (_participant._ownStates[descriptor.name] ??= {})[key] = v;
   }
 
   /// Whether it writes no more: its participant went, or it was withdrawn
   /// (disposed, or its owner was).
   bool get _gone =>
-      _p._disposed || !identical(_p._states[descriptor.name], this);
+      _participant._disposed ||
+      !identical(_participant._states[descriptor.name], this);
 
   @override
   void remove({String? key, Cause? cause}) {
     if (_gone) return;
-    final c = _p._as(cause, _by);
+    final c = _participant._as(cause, _by);
     _checkKey(key);
-    _p._ask({
+    _participant._ask({
       'op': 'remove',
       'state': descriptor.name,
       'key': ?key,
       ...RemoteParticipant._causeOf(c),
       ...RemoteParticipant._asOf(_by),
     });
-    _p._changing(descriptor.name, key);
-    _p._own[descriptor.name]?.remove(key);
+    _participant._changing(descriptor.name, key);
+    _participant._ownStates[descriptor.name]?.remove(key);
   }
 
   void _checkKey(String? key) {
@@ -110,15 +111,15 @@ final class _State implements IStateHandle {
   @override
   void dispose() {
     if (_gone) return;
-    _p._states.remove(descriptor.name);
-    if (_p._own.remove(descriptor.name) == null) return;
-    _p._ask({'op': 'undefine', 'name': descriptor.name});
+    _participant._states.remove(descriptor.name);
+    if (_participant._ownStates.remove(descriptor.name) == null) return;
+    _participant._ask({'op': 'undefine', 'name': descriptor.name});
   }
 }
 
 final class _Fact implements IFactHandle {
-  _Fact(this._p, this.descriptor, {Principal? as}) : _by = as;
-  final RemoteParticipant _p;
+  _Fact(this._participant, this.descriptor, {Principal? as}) : _by = as;
+  final RemoteParticipant _participant;
 
   /// The owner that says it; null for the participant itself.
   final Principal? _by;
@@ -137,12 +138,12 @@ final class _Fact implements IFactHandle {
     // Gone, or withdrawn with its owner: said nowhere, as in the host's
     // process.
     if (_gone) return false;
-    final speaker = _by ?? _p.who;
+    final speaker = _by ?? _participant.who;
     cause ??= inReplyAs(speaker);
-    final by = cause != null && !_p._ownAct(cause.by, speaker)
+    final by = cause != null && !_participant._ownAct(cause.by, speaker)
         ? cause.by
         : null;
-    _p._ask({
+    _participant._ask({
       'op': 'emit',
       'fact': descriptor.name,
       'payload': freezeJson(descriptor.type.check(payload)),
@@ -157,30 +158,31 @@ final class _Fact implements IFactHandle {
   }
 
   bool get _gone =>
-      _p._disposed || !identical(_p._facts[descriptor.name], this);
+      _participant._disposed ||
+      !identical(_participant._facts[descriptor.name], this);
 
   @override
   void dispose() {
     if (_gone) return;
-    _p._facts.remove(descriptor.name);
-    _p._ask({'op': 'undefine', 'name': descriptor.name});
+    _participant._facts.remove(descriptor.name);
+    _participant._ask({'op': 'undefine', 'name': descriptor.name});
   }
 }
 
 final class _Served extends ParlanceOwnerContractPeer {
-  _Served(super.endpoint, this._p);
-  final RemoteParticipant _p;
+  _Served(super.endpoint, this._participant);
+  final RemoteParticipant _participant;
 
   @override
   Stream<WireJson> onOpenData(WireJson request, {RpcContext? context}) =>
-      encodeDataStream(() => _p._serveData(request.json));
+      encodeDataStream(() => _participant._serveData(request.json));
 
   @override
   Future<WireJson> onUploadData(
     Stream<WireJson> requests, {
     RpcContext? context,
   }) => encodeDataStream(
-    () => _p._receiveOwnerData(requests, 'clientStream', context),
+    () => _participant._receiveOwnerData(requests, 'clientStream', context),
   ).single;
 
   @override
@@ -188,20 +190,20 @@ final class _Served extends ParlanceOwnerContractPeer {
     Stream<WireJson> requests, {
     RpcContext? context,
   }) => encodeDataStream(
-    () => _p._receiveOwnerData(requests, 'bidiStream', context),
+    () => _participant._receiveOwnerData(requests, 'bidiStream', context),
   );
 
   @override
   Future<WireServed> onServe(WireServe request, {RpcContext? context}) =>
-      _p._serve(request);
+      _participant._serve(request);
 
   @override
   Future<WireJson> onJudge(WireJson request, {RpcContext? context}) async =>
-      _p._judge(request.json);
+      _participant._judge(request.json);
 
   @override
   Future<RpcNull> onExpire(WireName request, {RpcContext? context}) async {
-    _p._expire(request.name);
+    _participant._expire(request.name);
     return const RpcNull();
   }
 }

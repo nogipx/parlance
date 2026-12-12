@@ -18,7 +18,7 @@ final class _DataSource implements _CheckedWord {
 
 extension on RemoteParticipant {
   void _endData(StreamFailure failure) {
-    for (final lease in [..._data.keys]) {
+    for (final lease in [..._streamOwners.keys]) {
       lease.end(failure);
     }
   }
@@ -50,8 +50,8 @@ extension on RemoteParticipant {
     }
     if (reserved) return;
     final active = serving
-        ? _servedData.length
-        : _data.length - _servedData.length;
+        ? _servedStreams.length
+        : _streamOwners.length - _servedStreams.length;
     if (_dataLimits.subscriptions case final max? when active >= max) {
       throw const StreamFailure(
         StreamFailureCode.resourceExhausted,
@@ -129,7 +129,7 @@ extension on RemoteParticipant {
             'input does not match the stream interaction type',
           );
         }
-        _data[lease] = as ?? who;
+        _streamOwners[lease] = as ?? who;
         cancelled = cancel?.onCancel(lease.token.cancel);
         if (lease.token.isCancelled) throw lease.failure;
         Map<String, Object?> parameters;
@@ -189,7 +189,7 @@ extension on RemoteParticipant {
       onClosed: (_, _, _) {
         cancelled?.dispose();
         rpcCancel.cancel();
-        _data.remove(lease);
+        _streamOwners.remove(lease);
         lease.token.cancel();
       },
     );
@@ -207,12 +207,12 @@ extension on RemoteParticipant {
     context: context,
     admit: (lease) {
       _mayOpenData(serving: true, kind: kind);
-      _data[lease] = who;
-      _servedData.add(lease);
+      _streamOwners[lease] = who;
+      _servedStreams.add(lease);
     },
     release: (lease) {
-      _data.remove(lease);
-      _servedData.remove(lease);
+      _streamOwners.remove(lease);
+      _servedStreams.remove(lease);
     },
   );
 
@@ -264,8 +264,8 @@ extension on RemoteParticipant {
         }
         source = found;
         expiry = lifetime?.token.onCancel(() => lease.end(lifetime.failure));
-        _data[lifetime ?? lease] = found.as ?? who;
-        _servedData.add(lifetime ?? lease);
+        _streamOwners[lifetime ?? lease] = found.as ?? who;
+        _servedStreams.add(lifetime ?? lease);
         found.open.add(lease);
         final call = StreamCall(
           request['id']! as String,
@@ -294,8 +294,8 @@ extension on RemoteParticipant {
         source?.open.remove(lease);
         expiry?.dispose();
         if (lifetime == null) {
-          _data.remove(lease);
-          _servedData.remove(lease);
+          _streamOwners.remove(lease);
+          _servedStreams.remove(lease);
         }
         lease.token.cancel();
       },

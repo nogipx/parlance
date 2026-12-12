@@ -36,6 +36,11 @@ part 'participant_owner.dart';
 part 'participant_streams.dart';
 part 'participant_words.dart';
 
+typedef _WireOperation = Map<String, Object?>;
+typedef _FlushScope = Set<_WireOperation>;
+typedef _StateValues = Map<String?, Object?>;
+typedef _BatchUndo = Map<(String, String?), (bool, Object?)>;
+
 /// A participant across a connection (SPEC §22.4): the same
 /// [IParticipant] a part has in the host's process, over its session.
 ///
@@ -107,21 +112,100 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
   ) : _view = MirrorView(_mirror, _client),
       _callLog = log.child('calls');
 
-  /// Where it logs: how its connection goes, what the host refused, and a
-  /// span for each call it serves, in the host's trace; `LogScope.noop`
-  /// unless given.
-  final LogScope log;
-  final LogScope _callLog;
+  static const _firstRetry = Duration(milliseconds: 250);
+  static const _lastRetry = Duration(seconds: 30);
 
-  /// How many facts said while away it keeps to send when back; past it
-  /// the oldest go, and how many is told to [errors] once it is back.
-  final int keepAway;
-  int _droppedAway = 0;
+  @override
+  final Principal who;
 
-  /// Its access by default, the host's: as the participant the host
-  /// serves was made (SPEC §22.2), told when it joins.
+  @override
+  final Set<String> vocabularyNames;
+
+  /// Default access policy supplied by the host at join time (SPEC §22.2).
   @override
   final WordAccess access;
+
+  /// The features of the protocol it cannot do without (SPEC §14).
+  late final Set<String> requires;
+
+  /// Connection events, host refusals and spans for served calls.
+  final LogScope log;
+
+  final LogScope _callLog;
+  final void Function(ParticipantError error)? _onError;
+
+  // Deliver refusals before the corresponding flush completes.
+  final _errors = StreamController<ParticipantError>.broadcast(sync: true);
+
+  /// Peer endpoint shared with other contracts on this connection.
+  final RpcPeerEndpoint endpoint;
+
+  final ParlanceClient _client;
+  final RegistryMirror _mirror;
+  final MirrorView _view;
+  StreamSubscription<void>? _mirrorSubscription;
+  Clock? _clock;
+
+  // Dispose only endpoints created by this participant.
+  bool _ownsEndpoint = true;
+
+  StreamSubscription<RpcClientConnectionState>? _connection;
+
+  // Absent when the caller supplied an endpoint directly.
+  RpcClientConnection? _joined;
+
+  Timer? _retry;
+  Duration _retryAfter = _firstRetry;
+
+  // Track the session state separately from an in-progress join.
+  _Life _life = _Life.online;
+  bool _rejoining = false;
+
+  /// Offline fact limit. When full, the replay queue drops the oldest fact.
+  final int keepAway;
+  final ListQueue<_WireOperation> _away = ListQueue();
+  int _droppedAway = 0;
+
+  // Locally written values are immediately visible to their owner.
+  final Map<String, _StateValues> _ownStates = {};
+
+  // Each nested batch records original values for rollback, innermost last.
+  final List<_BatchUndo> _undo = [];
+
+  // Keep active handles for rejoining and identity checks after redefinition.
+  final Map<String, _State> _states = {};
+  final Map<String, _Fact> _facts = {};
+  final Map<String, _Command> _commands = {};
+  final Map<String, _DataSource> _streams = {};
+  final Map<String, _Guard> _guards = {};
+
+  final Map<Principal, _OfOwner> _ofOwners = {};
+  late final OwnerGroup _group = OwnerGroup(this);
+
+  final Map<StreamLease, Principal> _streamOwners = {};
+  final Set<StreamLease> _servedStreams = {};
+  StreamLimits _dataLimits = const StreamLimits();
+
+  // Report each unreadable word and error pair once.
+  final Set<String> _unknownTold = {};
+
+  // Report contract mismatches as participant errors (SPEC §6.9).
+  final Map<String, StreamSubscription<WordStatus>> _statusSubscriptions = {};
+
+  /// Schemas reported by it and its owners, retained to tell a new session.
+  final BuiltTold _built = BuiltTold();
+
+  // Forward cancellation to the handler serving each call.
+  final Map<String, CancellationToken> _callCancellations = {};
+
+  // Outgoing operations
+  final List<_WireOperation> _queue = [];
+  Future<void>? _sending;
+  List<_WireOperation> _sent = const [];
+  bool _scheduled = false;
+
+  // Overlapping flushes can wait for the same operation.
+  final List<_FlushScope> _flushing = [];
 
   /// Joins the registry over [connection], starting it when it is idle:
   /// the participant makes its peer endpoint on the connection's transport
@@ -251,7 +335,7 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
           'retains no more of them',
     );
     p._mirror.follow(client);
-    p._changes = p._mirror.changes.listen((_) => p._checkWhyNot());
+    p._mirrorSubscription = p._mirror.changes.listen((_) => p._checkWhyNot());
     // It has joined when its view is live: the feed's first snapshot came.
     // None in time, it has no view to read: it does not join.
     if (!p._mirror.synced) {
@@ -280,31 +364,9 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
     );
   }
 
-  /// Whether [dispose] closes [endpoint]: its own, made on a connection.
-  bool _ownsEndpoint = true;
-
-  StreamSubscription<RpcClientConnectionState>? _connection;
-
-  /// The connection it joined over; null for one given an endpoint.
-  RpcClientConnection? _joined;
-
-  /// Asks to join again while the connection is up but joining failed.
-  Timer? _retry;
-  Duration _retryAfter = _firstRetry;
-  static const _firstRetry = Duration(milliseconds: 250);
-  static const _lastRetry = Duration(seconds: 30);
-
-  /// Whether its session is there to ask: false from a drop until it has
-  /// joined the host's new session. One state, not flags: a combination
-  /// like ended-but-online cannot arise. [_rejoining] and [_retry] belong
-  /// to away: a rejoin under way, one planned.
-  _Life _life = _Life.online;
   bool get _online => _life == _Life.online;
   bool get _ended => _life == _Life.ended;
   bool get _disposed => _life == _Life.disposed;
-
-  /// A rejoin is under way.
-  bool _rejoining = false;
 
   void _onConnection(RpcClientConnectionState s) {
     switch (s) {
@@ -434,7 +496,7 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
   /// What it has defined, as it stands now, in the order a session takes
   /// it: states before the
   /// commands that set them.
-  List<Map<String, Object?>> _standing() => [
+  List<_WireOperation> _standing() => [
     for (final s in _states.values)
       {'op': 'define', 'descriptor': s.descriptor.toJson(), ..._asOf(s._by)},
     for (final f in _facts.values)
@@ -443,7 +505,7 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
       {'op': 'define', 'descriptor': c.d.toJson(), ..._asOf(c.as)},
     for (final s in _streams.values)
       {'op': 'define', 'descriptor': s.d.toJson(), ..._asOf(s.as)},
-    for (final MapEntry(key: state, value: values) in _own.entries)
+    for (final MapEntry(key: state, value: values) in _ownStates.entries)
       for (final MapEntry(:key, :value) in values.entries)
         {
           'op': 'set',
@@ -456,54 +518,14 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
     ..._built.standing(),
   ];
 
-  /// The peer endpoint it made on its connection.
-  final RpcPeerEndpoint endpoint;
-  final ParlanceClient _client;
-  final RegistryMirror _mirror;
-  final MirrorView _view;
-  final void Function(ParticipantError error)? _onError;
-  StreamSubscription<void>? _changes;
-
-  @override
-  final Principal who;
-
-  @override
-  final Set<String> vocabularyNames;
-
-  // Told as each answer comes, so a refusal is heard before the flush it
-  // came in completes.
-  final StreamController<ParticipantError> _errors = StreamController.broadcast(
-    sync: true,
-  );
-
-  /// What the registry refused of what it asked: told before the [flush]
-  /// that brought the refusal completes.
+  /// Host refusals arrive before the corresponding [flush] completes.
   @override
   Stream<ParticipantError> get errors => _errors.stream;
-
-  /// Its own states, as it wrote them: name, key, value.
-  final Map<String, Map<String?, Object?>> _own = {};
-
-  /// Keep the active handles for rejoining and identity checks. A later
-  /// registration can reuse the same name and descriptor.
-  final Map<String, _State> _states = {};
-  final Map<String, _Fact> _facts = {};
-  final Map<String, _Command> _commands = {};
-  final Map<String, _DataSource> _streams = {};
-  final Map<StreamLease, Principal> _data = {};
-  final Set<StreamLease> _servedData = {};
-  StreamLimits _dataLimits = const StreamLimits();
-
-  /// Its guards and its owners', by the id the host knows them by.
-  final Map<String, _Guard> _guards = {};
-
-  final Map<Principal, _OfOwner> _ofOwners = {};
 
   static Map<String, Object?> _asOf(Principal? as) => {'as': ?as?.toJson()};
 
   @override
   Clock get clock => _clock ?? clock_zone.clock;
-  Clock? _clock;
 
   void _live() {
     if (_disposed) throw StateError('participant $who is gone');
@@ -551,24 +573,13 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
     return cause;
   }
 
-  // --- What it asks, in order ---------------------------------------------
-
-  final List<Map<String, Object?>> _queue = [];
-  Future<void>? _sending;
-
-  /// What the send under way carries.
-  List<Map<String, Object?>> _sent = const [];
-  bool _scheduled = false;
-
-  void _ask(Map<String, Object?> op) {
+  void _ask(_WireOperation op) {
     _live();
-    // What a query's handler tries to change is refused here, as in the
-    // host's process (SPEC §6.2).
+    // Enforce the same read-only boundary as the host (SPEC §6.2).
     if (op['op'] case 'set' || 'remove' || 'emit') {
       refuseInQuery('${op['op']} ${op['state'] ?? op['fact']}');
     }
-    // Away, only what it says waits: the rest a new session gets as it
-    // stands then.
+    // Reconnection restores current definitions and values. Only facts need replay.
     if (!_online) {
       if (op['op'] == 'emit' && !_ended) _keepAway(op);
       return;
@@ -578,38 +589,31 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
     _scheduled = true;
     scheduleMicrotask(() {
       _scheduled = false;
-      // What it wrote may change what its commands say of themselves:
-      // told in the same tick.
+      // Include availability changes caused by these writes in the same tick.
       _checkWhyNot();
       unawaited(flush());
     });
   }
 
-  /// Away: of [sent] and what waits, what it said waits to go again, its
-  /// ids letting the registry drop one it took; the rest a new session
-  /// gets as it stands, not twice.
-  void _setAside([List<Map<String, Object?>> sent = const []]) {
+  /// Keep unacknowledged facts in order. Their IDs let the host deduplicate retries.
+  void _setAside([List<_WireOperation> sent = const []]) {
     _endData(
       const StreamFailure(
         StreamFailureCode.connectionLost,
         'the connection was lost',
       ),
     );
-    final said = [
+    final pendingFacts = [
       for (final op in [...sent, ..._queue])
         if (op['op'] == 'emit') op,
       ..._away,
     ];
     _queue.clear();
     _away.clear();
-    said.forEach(_keepAway);
+    pendingFacts.forEach(_keepAway);
   }
 
-  /// The facts said while away, oldest first, to send when back.
-  final ListQueue<Map<String, Object?>> _away = ListQueue();
-
-  /// Keeps [op], a fact said while away: past [keepAway], the oldest goes.
-  void _keepAway(Map<String, Object?> op) {
+  void _keepAway(_WireOperation op) {
     if (_away.length >= keepAway) {
       _away.removeFirst();
       _droppedAway++;
@@ -617,37 +621,27 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
     _away.add(op);
   }
 
-  /// Completes when the registry has answered all it asked so far: what
-  /// it asks after the call is not waited for, so a flush ends however
-  /// much is written meanwhile. Away, at once: what it asked a new session
-  /// gets as it stands when it is back.
+  /// Waits for queued and in-flight operations, including their schema requests.
+  /// Later writes cannot prolong this flush. While offline, replay waits for reconnect.
   Future<void> flush() async {
-    final asked = Set<Map<String, Object?>>.identity()
+    final pending = Set<_WireOperation>.identity()
       ..addAll(_queue)
       ..addAll(_sent);
-    _flushing.add(asked);
+    _flushing.add(pending);
     try {
-      await _flushAsked(asked);
+      await _flushPending(pending);
     } finally {
-      _flushing.remove(asked);
+      _flushing.remove(pending);
     }
   }
 
-  /// What each flush under way waits for: an op the host's answer to one
-  /// of them adds is waited for as part of it.
-  final List<Set<Map<String, Object?>>> _flushing = [];
-
-  Future<void> _flushAsked(Set<Map<String, Object?>> asked) async {
-    while (true) {
-      // Done once nothing it asked waits or goes: a send of what came
-      // after is not waited for.
-      if (!_queue.any(asked.contains) && !_sent.any(asked.contains)) return;
-      if (_sending case final s?) {
-        await s;
+  Future<void> _flushPending(_FlushScope pending) async {
+    while (_queue.any(pending.contains) || _sent.any(pending.contains)) {
+      if (_sending case final inFlight?) {
+        await inFlight;
         continue;
       }
-      // Disposed, its last asks (the withdrawals) still go: dispose does
-      // not drop the connection, it closes it after they are sent.
+      // During disposal the connection stays open for final withdrawals.
       if (!_online && !_disposed) return;
       final ops = [..._queue];
       _queue.clear();
@@ -656,47 +650,9 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
       _sent = ops;
       try {
         final results = await _client.apply(ops);
-        for (var i = 0; i < ops.length && i < results.length; i++) {
-          if (results[i]['error'] case final String code) {
-            _fail(ops[i], code, '${results[i]['message']}');
-          } else if (_built.answered(ops[i], results[i]) case final op?) {
-            // The schemas the host does not know by their fingerprints.
-            _queue.add(op);
-            for (final asked in _flushing) {
-              if (asked.contains(ops[i])) asked.add(op);
-            }
-          }
-        }
-        for (var i = results.length; i < ops.length; i++) {
-          // A host defect: fewer answers than asks. Whether the missing
-          // ops ran is unknown, as a lost ask's: not told as if they did.
-          _fail(
-            ops[i],
-            'lost',
-            'the host answered ${results.length} results '
-                'for ${ops.length} ops',
-          );
-        }
-      } on Object catch (e) {
-        if (e is RpcStatusException && answeredBySession(e.statusCode)) {
-          // The session answered, failing all of it: each op is told so,
-          // and the session is still there for what comes next.
-          for (final op in ops) {
-            _fail(op, e.statusCode.name, e.message);
-          }
-        } else if (!_disposed && !_ended) {
-          // The connection dropped: a new session gets what it defined as
-          // it stands; what it said goes again after, its ids letting the
-          // registry drop one it took. What it asked besides is in what it
-          // has as it stands.
-          _life = _Life.away;
-          _rejoinLater();
-          _setAside(ops);
-        } else {
-          for (final op in ops) {
-            _fail(op, 'lost', '$e');
-          }
-        }
+        _applyResults(ops, results);
+      } on Object catch (error) {
+        _handleSendFailure(ops, error);
       } finally {
         _sending = null;
         _sent = const [];
@@ -705,7 +661,56 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
     }
   }
 
-  void _fail(Map<String, Object?> op, String code, String message) {
+  void _applyResults(
+    List<_WireOperation> operations,
+    List<Map<String, Object?>> results,
+  ) {
+    for (var i = 0; i < operations.length; i++) {
+      final operation = operations[i];
+      if (i >= results.length) {
+        // With no reply we cannot tell whether the host applied the operation.
+        _fail(
+          operation,
+          'lost',
+          'the host answered ${results.length} results for ${operations.length} ops',
+        );
+        continue;
+      }
+      final result = results[i];
+      if (result['error'] case final String code) {
+        _fail(operation, code, '${result['message']}');
+        continue;
+      }
+      // An unknown fingerprint requires the full schema in every affected flush.
+      if (_built.answered(operation, result) case final followUp?) {
+        _queue.add(followUp);
+        for (final scope in _flushing) {
+          if (scope.contains(operation)) scope.add(followUp);
+        }
+      }
+    }
+  }
+
+  void _handleSendFailure(List<_WireOperation> operations, Object error) {
+    if (error is RpcStatusException && answeredBySession(error.statusCode)) {
+      // The session rejected the batch but can still process the next one.
+      for (final operation in operations) {
+        _fail(operation, error.statusCode.name, error.message);
+      }
+      return;
+    }
+    if (!_disposed && !_ended) {
+      _life = _Life.away;
+      _rejoinLater();
+      _setAside(operations);
+      return;
+    }
+    for (final operation in operations) {
+      _fail(operation, 'lost', '$error');
+    }
+  }
+
+  void _fail(_WireOperation op, String code, String message) {
     final e = ParticipantError(op, participantErrorCodeOf(code), message);
     if (log.isEnabled(RpcLogLevel.warning)) {
       log.warning(
@@ -727,8 +732,8 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
   Object? read(String state, {String? key}) =>
       _view.status(state) is WordNotPermitted
       ? null
-      : _own.containsKey(state)
-      ? _own[state]![key]
+      : _ownStates.containsKey(state)
+      ? _ownStates[state]![key]
       : _view.read(state, key: key);
 
   /// Across a connection a value is JSON: decoded, once a value.
@@ -740,8 +745,8 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
   Map<String?, Object?> readAll(String state) =>
       _view.status(state) is WordNotPermitted
       ? const {}
-      : _own.containsKey(state)
-      ? Map.unmodifiable(_own[state]!)
+      : _ownStates.containsKey(state)
+      ? Map.unmodifiable(_ownStates[state]!)
       : _view.readAll(state);
 
   /// One it cannot read is told, as [readAs] tells it.
@@ -751,7 +756,9 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
 
   @override
   Future<Map<String?, Object?>> fetch(String state, {bool keep = true}) async =>
-      _own.containsKey(state) ? readAll(state) : _view.fetch(state, keep: keep);
+      _ownStates.containsKey(state)
+      ? readAll(state)
+      : _view.fetch(state, keep: keep);
 
   @override
   Future<Map<String, Object?>> describe() {
@@ -841,7 +848,7 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
   Stream<Object?> watch(String state, {String? key}) {
     late StreamController<(int, Object?)> out;
     StreamSubscription<void>? sub;
-    var ready = _own.containsKey(state);
+    var ready = _ownStates.containsKey(state);
     void tell() {
       if (ready && !out.isClosed) {
         out.add((accessRevision(state), read(state, key: key)));
@@ -897,9 +904,6 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
           return const [];
         }
       });
-
-  /// What it told of values its code could not read, by word and why.
-  final Set<String> _unknownTold = {};
 
   /// [word] holds a value this build cannot read (SPEC §25.2): its typed
   /// read gave none, and that is told on [errors], once a word and why.
@@ -1039,18 +1043,11 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
     _watchBuilt(words, from);
   }
 
-  /// Each word it was built against, watched: when one is there otherwise
-  /// than its code was built against (SPEC §6.9), that is told as its
-  /// error (`mismatch`, `{op: built, word}`), every break, so a guest
-  /// learns it with nothing written for it; and in development, with no
-  /// log, in the developer log.
-  final Map<String, StreamSubscription<WordStatus>> _watching = {};
-
   void _watchBuilt(Iterable<IWord> words, String? from) {
     if (_disposed) return;
     for (final w in words) {
-      unawaited(_watching.remove(w.name)?.cancel());
-      _watching[w.name] = wordStatusChanges(this, w).listen((s) {
+      unawaited(_statusSubscriptions.remove(w.name)?.cancel());
+      _statusSubscriptions[w.name] = wordStatusChanges(this, w).listen((s) {
         if (s case WordMismatch(:final breaks)) {
           final why =
               '${w.name}${from == null ? '' : ' of $from'} is not as built '
@@ -1074,12 +1071,6 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
       });
     }
   }
-
-  /// Schemas reported by it and its owners, retained to tell a new session.
-  final BuiltTold _built = BuiltTold();
-
-  /// The features of the protocol it cannot do without (SPEC §14).
-  late final Set<String> requires;
 
   void _builtAgainst(
     Map<String, Object?> schemas,
@@ -1135,7 +1126,7 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
     _mayDefine(raw);
     final d = access.state(raw);
     _ask({'op': 'define', 'descriptor': d.toJson(), ..._asOf(as)});
-    _own[d.name] = {};
+    _ownStates[d.name] = {};
     return _states[d.name] = _State(this, d, as);
   }
 
@@ -1228,7 +1219,7 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
     for (final e in [..._states.entries]) {
       if (!mine(e.value._by)) continue;
       _states.remove(e.key);
-      _own.remove(e.key);
+      _ownStates.remove(e.key);
       _ask({'op': 'undefine', 'name': e.key});
     }
     for (final e in [..._facts.entries]) {
@@ -1254,7 +1245,7 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
         );
       }
     }
-    for (final e in [..._data.entries]) {
+    for (final e in [..._streamOwners.entries]) {
       if (e.value.isWithin(as)) {
         e.key.end(
           const StreamFailure(
@@ -1303,15 +1294,11 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
     }
   }
 
-  /// What each batch running now changed of its own states, as each was
-  /// before it: undone if the batch throws. The innermost last.
-  final List<Map<(String, String?), (bool, Object?)>> _undo = [];
-
   /// [state]'s value of [key] is about to change: kept as it was, for a
   /// batch running now to undo.
   void _changing(String state, String? key) {
     if (_undo.isEmpty) return;
-    final values = _own[state];
+    final values = _ownStates[state];
     _undo.last.putIfAbsent((
       state,
       key,
@@ -1326,14 +1313,14 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
   @override
   void batch(void Function() writes) {
     _live();
-    final before = Set<Map<String, Object?>>.identity()
+    final before = Set<_WireOperation>.identity()
       ..addAll(_queue)
       ..addAll(_away);
     _undo.add({});
     try {
       undoingOnThrow(writes);
     } catch (_) {
-      bool undone(Map<String, Object?> op) =>
+      bool undone(_WireOperation op) =>
           !before.contains(op) &&
           (op['op'] == 'set' || op['op'] == 'remove' || op['op'] == 'emit');
       _queue.removeWhere(undone);
@@ -1341,9 +1328,9 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
       for (final MapEntry(key: (state, key), value: (had, was))
           in _undo.removeLast().entries) {
         if (had) {
-          (_own[state] ??= {})[key] = was;
+          (_ownStates[state] ??= {})[key] = was;
         } else {
-          _own[state]?.remove(key);
+          _ownStates[state]?.remove(key);
         }
       }
       rethrow;
@@ -1356,8 +1343,6 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
       }
     }
   }
-
-  late final OwnerGroup _group = OwnerGroup(this);
 
   /// All or none, as in the host's process: when the host refuses to
   /// define a word of one of [owners], those attached here are
@@ -1446,7 +1431,7 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
     }
     cleanup.run(_group.dispose);
     for (final name in [
-      ..._own.keys,
+      ..._ownStates.keys,
       ..._facts.keys,
       ..._commands.keys,
       ..._streams.keys,
@@ -1459,11 +1444,11 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
     final unbuilt = _built.forget();
     unbuilt.forEach(_ask);
     _life = _Life.disposed;
-    for (final w in _watching.values) {
+    for (final w in _statusSubscriptions.values) {
       unawaited(w.cancel());
     }
-    _watching.clear();
-    _own.clear();
+    _statusSubscriptions.clear();
+    _ownStates.clear();
     _states.clear();
     _facts.clear();
     _commands.clear();
@@ -1477,7 +1462,7 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
     _guards.clear();
     await flush();
     await _connection?.cancel();
-    await _changes?.cancel();
+    await _mirrorSubscription?.cancel();
     await _mirror.dispose();
     await _errors.close();
     // The endpoint made on a connection is its own; the connection, and an
@@ -1512,7 +1497,7 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
     // that is over.
     final expired = CancellationToken();
     final deadline = Timer(c.d.deadline, expired.cancel);
-    _expiring[request.id] = expired;
+    _callCancellations[request.id] = expired;
     final call = CommandCall(
       request.id,
       request.command,
@@ -1536,17 +1521,13 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
       return WireServed.failed('$e');
     } finally {
       deadline.cancel();
-      _expiring.remove(request.id);
+      _callCancellations.remove(request.id);
     }
   }
 
-  /// The calls it serves now, by id: what tells each its handler that it
-  /// expired.
-  final Map<String, CancellationToken> _expiring = {};
-
   /// The host says the call [id] expired: its caller cancelled it, or its
   /// deadline passed there.
-  void _expire(String id) => _expiring[id]?.cancel();
+  void _expire(String id) => _callCancellations[id]?.cancel();
 
   WireJson _judge(Map<String, Object?> m) {
     final g = _guards[m['guard']];

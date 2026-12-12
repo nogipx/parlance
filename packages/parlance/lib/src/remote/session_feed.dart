@@ -1,13 +1,15 @@
 part of 'session.dart';
 
+typedef _QueuedFeedItem = (WireFeedItem, int?);
+
 /// One feed of a session ([RemoteSession.onFeed]): the registry's feed as
 /// the session follows it, handed to the connection as fast as it takes it.
 /// It applies backpressure, so a slow client pauses it: what waits is held,
 /// and ticks held past the session's `SessionLimits.backlog` are dropped.
 final class _Feed {
   _Feed(this._session, WireFeedRequest request)
-    : _last = request.since,
-      _sent = request.since,
+    : _includedSeq = request.since,
+      _sentSeq = request.since,
       _sentEpoch = request.epoch {
     out = StreamController<WireFeedItem>(
       onListen: _listen,
@@ -18,34 +20,34 @@ final class _Feed {
 
   final RemoteSession _session;
   late final StreamController<WireFeedItem> out;
+
   StreamSubscription<FeedItem>? _items;
   StreamSubscription<CatalogChange>? _catalog;
   StreamSubscription<(String, int)>? _grants;
+
   // Only until the feed consumes the last tick covered by each grant.
-  final Map<String, int> _after = {};
+  final Map<String, int> _skipThrough = {};
 
   /// Whether the connection listens: until then it gets no items nor
   /// catch-ups from the session.
   bool listened = false;
 
-  /// The last seq the feed took: a tick it takes starts after it, so a
-  /// tick left out (nothing in it the session follows) leaves no gap.
-  int? _last;
+  // Last sequence included in the outgoing feed, including queued items.
+  int? _includedSeq;
 
-  /// The last seq it handed to the connection, and of which epoch: the
-  /// client's until the feed hands it one of this registry's.
-  int? _sent;
+  // Last position handed to the connection. Resume from here after a drop.
+  int? _sentSeq;
   String? _sentEpoch;
 
-  /// The last seq of a tick it saw, sent or left out.
-  int? _seen;
+  // Last processed sequence, including ticks filtered out of this feed.
+  int? _processedSeq;
 
   /// The commands that could not run when the feed last told, and why.
   Map<String, String> _unavailable = const {};
 
   /// What waits while the connection is not taking more; ticks carry
   /// their seq.
-  final List<(WireFeedItem, int?)> _held = [];
+  final List<_QueuedFeedItem> _held = [];
   bool _behind = false;
   bool _factsDropped = false;
 
@@ -58,7 +60,9 @@ final class _Feed {
   void _listen() {
     listened = true;
     _grants = _registry.readGrantsFor(_session.principal).listen((grant) {
-      if (!_behind && grant.$2 > (_seen ?? -1)) _after[grant.$1] = grant.$2;
+      if (!_behind && grant.$2 > (_processedSeq ?? -1)) {
+        _skipThrough[grant.$1] = grant.$2;
+      }
     });
     _describe();
     _catalog = _registry.catalogChanges.listen((c) {
@@ -98,28 +102,24 @@ final class _Feed {
     return WireFeedItem(item.kind, json);
   }
 
-  void _hand((WireFeedItem, int?) i) {
+  void _hand(_QueuedFeedItem i) {
     out.add(_filtered(i.$1));
     if (i.$2 case final seq?) {
-      _sent = seq;
+      _sentSeq = seq;
       _sentEpoch = _registry.epoch;
     }
   }
 
-  /// Too far behind: what it holds of ticks and values goes, the rest
-  /// stays (the catalog last told, what cannot run), and the feed follows
-  /// again once the client takes more: from the last seq sent, or, values
-  /// gone, from a snapshot. What it holds stays within the backlog, however
-  /// often the part across subscribes.
+  /// Keep the latest catalog and availability while the client is paused.
+  /// Resume from the last delivered sequence, or request a snapshot if
+  /// subscription values were dropped.
   void _drop() {
     _factsDropped |= _held.any(
       (i) =>
           i.$1.kind == 'tick' &&
           (i.$1.json['facts'] as List? ?? const []).isNotEmpty,
     );
-    // Of the catalog, of each kind and of what cannot run, only the last
-    // told counts.
-    String? last((WireFeedItem, int?) i) => switch (i.$1.kind) {
+    String? last(_QueuedFeedItem i) => switch (i.$1.kind) {
       'catalog' || 'unavailable' => i.$1.kind,
       _ => null,
     };
@@ -128,7 +128,7 @@ final class _Feed {
     _held.retainWhere((i) => last(i) != null && lastOf[last(i)] == i);
     if (!_behind) {
       _behind = true;
-      _after.clear();
+      _skipThrough.clear();
       unawaited(_items?.cancel());
       _items = null;
     }
@@ -146,12 +146,12 @@ final class _Feed {
   /// went by up to [seq]: a call answered there returns at once rather
   /// than wait for a tick that never comes.
   void catchUp(int seq) {
-    final through = _seen;
-    final from = _last;
+    final through = _processedSeq;
+    final from = _includedSeq;
     if (through == null || from == null || from >= seq) return;
     final to = through < seq ? through : seq;
     if (to <= from) return;
-    _last = to;
+    _includedSeq = to;
     send(
       WireFeedItem(
         'tick',
@@ -175,10 +175,10 @@ final class _Feed {
       _behind = false;
       if (_valuesDropped) {
         _valuesDropped = false;
-        _sent = null;
+        _sentSeq = null;
         _sentEpoch = null;
       }
-      _last = _sent;
+      _includedSeq = _sentSeq;
       _follow();
     }
   }
@@ -210,16 +210,16 @@ final class _Feed {
 
   void _follow() {
     if (_behind) return;
-    final since = _sent;
+    final since = _sentSeq;
     final resuming = _registry.canResumeFeed(_sentEpoch, since);
-    _seen = resuming ? since : null;
+    _processedSeq = resuming ? since : null;
     final grants = resuming
         ? _registry.readGrantsSince(_session.principal, since!)
         : const <String, int>{};
-    _after.clear();
+    _skipThrough.clear();
     int? refreshedAt;
     if (grants != null && grants.isNotEmpty) {
-      _after.addAll(grants);
+      _skipThrough.addAll(grants);
       final states = <String, Object?>{};
       for (final word in grants.keys) {
         if (_registry.stateDescriptor(word) == null ||
@@ -227,19 +227,19 @@ final class _Feed {
           continue;
         }
         states[word] = _session._stateValues(word);
-        _after[word] = _registry.seq;
+        _skipThrough[word] = _registry.seq;
       }
       if (states.isNotEmpty) {
         refreshedAt = _registry.seq;
         send(
           WireFeedItem('values', {
-            'subscription': _session._subscription,
+            'subscription': _session._subscriptionId,
             'states': states,
           }),
         );
         if (_behind) return;
       }
-      if (since != null) _after.removeWhere((_, seq) => seq <= since);
+      if (since != null) _skipThrough.removeWhere((_, seq) => seq <= since);
     }
     final lostAtCurrentSeq = grants == null && since == _registry.seq;
     final feed = _registry.feed(
@@ -253,19 +253,21 @@ final class _Feed {
         case Tick():
           _sendTick(item, refreshedAt: refreshedAt);
       }
-      if (_after.isNotEmpty) _after.removeWhere((_, seq) => seq <= _seen!);
+      if (_skipThrough.isNotEmpty) {
+        _skipThrough.removeWhere((_, seq) => seq <= _processedSeq!);
+      }
     });
   }
 
   void _sendSnapshot(Snapshot snapshot, {required bool lostAtCurrentSeq}) {
-    _last = snapshot.seq;
-    _seen = snapshot.seq;
+    _includedSeq = snapshot.seq;
+    _processedSeq = snapshot.seq;
     final states = <String, Map<String?, Object?>>{};
     for (final entry in snapshot.states.entries) {
       if (!_session._carries(entry.key)) continue;
-      if ((_after[entry.key] ?? -1) >= snapshot.seq) {
+      if ((_skipThrough[entry.key] ?? -1) >= snapshot.seq) {
         states[entry.key] = _registry.readAll(entry.key);
-        _after[entry.key] = _registry.seq;
+        _skipThrough[entry.key] = _registry.seq;
       } else {
         states[entry.key] = entry.value;
       }
@@ -278,7 +280,7 @@ final class _Feed {
           states: states,
           factsLost: (snapshot.factsLost && !lostAtCurrentSeq) || _factsDropped,
         ).toJson(),
-        'subscription': _session._subscription,
+        'subscription': _session._subscriptionId,
       }),
       snapshot.seq,
     );
@@ -286,16 +288,16 @@ final class _Feed {
   }
 
   void _sendTick(Tick tick, {required int? refreshedAt}) {
-    _seen = tick.to;
+    _processedSeq = tick.to;
     final filtered = _session._tickOf(
       tick,
-      _last == null ? tick.from : _last! + 1,
-      _after,
+      _includedSeq == null ? tick.from : _includedSeq! + 1,
+      _skipThrough,
     );
     if (filtered != null) {
-      _last = tick.to;
+      _includedSeq = tick.to;
       send(WireFeedItem('tick', filtered.toJson()), tick.to);
-    } else if (tick.to <= _session._owed || tick.to == refreshedAt) {
+    } else if (tick.to <= _session._requiredSeq || tick.to == refreshedAt) {
       // A call or the replacement state values cover this tick.
       // Advance only after any other words in the replay were sent.
       catchUp(tick.to);
@@ -307,7 +309,7 @@ final class _Feed {
   Future<void> _stop() async {
     _session._feeds.remove(this);
     _held.clear();
-    _after.clear();
+    _skipThrough.clear();
     await _grants?.cancel();
     await _items?.cancel();
     await _catalog?.cancel();

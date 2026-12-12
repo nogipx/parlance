@@ -27,9 +27,11 @@ final class _DataEncoder {
       onCancel: _stop,
     );
   }
+
   late final StreamSource<Object?> _input;
   late final StreamController<WireJson> _out;
   var _stopped = false;
+
   Stream<WireJson> get stream => _out.stream;
 
   void _value(Object? value) {
@@ -204,18 +206,23 @@ final class _ExchangeReceiver {
       onCancel: _stop,
     );
   }
+
   Stream<WireJson>? _requests;
   Stream<Object?> Function(Map<String, Object?>, Stream<Object?>)? _serve;
+
   StreamSource<WireJson>? _request;
   StreamSource<Object?>? _response;
   late final StreamController<WireJson> _input;
   late final StreamController<Object?> _out;
+
   final _cancelBinding = _ExchangeCancellation();
   RpcContext? _context;
   RpcCallScope? _scope;
+
   var _opened = false;
   var _stopped = false;
   var _waitingInput = false;
+
   Stream<Object?> get stream => _out.stream;
 
   void _stop() {

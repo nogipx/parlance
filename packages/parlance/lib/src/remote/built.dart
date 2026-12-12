@@ -4,15 +4,13 @@
 import '../registry/cause.dart';
 import '../registry/compat.dart';
 
-/// What a participant across a connection tells its host it was built
-/// against (SPEC §6.9, §25.4): each word once, by fingerprint, as an
-/// Avro handshake tells a protocol by its hash; its schema only when the
-/// host answers it does not know that fingerprint.
+typedef _ReportedSchema = ({Object? schema, String? from});
+
+/// Tracks fingerprints sent to the host and supplies missing schemas on demand
+/// (SPEC §§6.9, 25.4).
 final class BuiltTold {
-  /// By owner (null: the participant itself), by word: the schema and the
-  /// words package it came from.
-  final Map<Principal?, Map<String, ({Object? schema, String? from})>> _told =
-      {};
+  // Indexed by owner and word. A null owner represents the participant itself.
+  final Map<Principal?, Map<String, _ReportedSchema>> _told = {};
 
   /// The schemas each op told by fingerprint, for when the host asks.
   final Expando<Map<String, Object?>> _schemasOf = Expando();
