@@ -152,15 +152,18 @@ final class _StreamObservation {
     required this.input,
     required this.output,
   }) : startedAt = registry.clock.now();
+
   final Registry registry;
   final String id;
   final String word;
   final String kind;
   final Cause cause;
   final DateTime startedAt;
+
   final DataStreamStats input;
   final DataStreamStats output;
   LogSpanHandle span = noSpan;
+
   StreamTermination? termination;
   StreamFailureCode? failure;
   String? failureMessage;

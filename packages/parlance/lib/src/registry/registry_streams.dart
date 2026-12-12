@@ -24,25 +24,23 @@ final class StreamCall {
 
   /// Its stream word.
   final String word;
-  final Kept _params;
-
-  /// Its parameters as JSON.
-  Map<String, Object?> get params => _params.json! as Map<String, Object?>;
-
-  /// Parameters kept as typed values locally, decoded at a connection edge.
-  T paramsAs<T>(Shape<T> shape) => _params.asShape(shape);
 
   /// Who opened it and what the opening follows from.
   final Cause cause;
 
-  /// Who opened it.
-  Principal get by => cause.by;
-
   /// Cancelled when this subscription ends.
   final CancellationToken expired;
 
+  /// Trace context of the semantic operation, never of individual elements.
+  final String? traceparent;
+
+  final Kept _params;
+
   /// Its atomic word kind.
   final String kind;
+
+  /// The representation its handler returns; null means JSON.
+  final Shape<Object?>? itemShape;
 
   /// Admitted input sequence; completion only closes the input direction.
   final Stream<Object?>? input;
@@ -50,16 +48,19 @@ final class StreamCall {
   /// Representation of input elements; null means JSON.
   final Shape<Object?>? inputShape;
 
+  /// Its parameters as JSON.
+  Map<String, Object?> get params => _params.json! as Map<String, Object?>;
+
+  /// Parameters kept as typed values locally, decoded at a connection edge.
+  T paramsAs<T>(Shape<T> shape) => _params.asShape(shape);
+
+  /// Who opened it.
+  Principal get by => cause.by;
+
   /// Reads each input in the owner's declared representation.
   Stream<T> inputAs<T>(Shape<T> shape) => input!.map(
     (v) => identical(inputShape, shape) ? v as T : shape.fromJson(v),
   );
-
-  /// Trace context of the semantic operation, never of individual elements.
-  final String? traceparent;
-
-  /// The representation its handler returns; null means JSON.
-  final Shape<Object?>? itemShape;
 }
 
 final class _StreamEntry {
@@ -109,14 +110,17 @@ final class _StreamEntry {
 
   Stream<T> serve<T>(StreamCall call, Shape<T> itemShape) {
     final singleResult = call.kind == 'clientStream';
-    var count = 0;
+    var hasResult = false;
     final result = handler(call).map((value) {
       try {
-        if (singleResult && ++count > 1) {
-          throw const StreamFailure(
-            StreamFailureCode.invalidArgument,
-            'a client stream returns exactly one result',
-          );
+        if (singleResult) {
+          if (hasResult) {
+            throw const StreamFailure(
+              StreamFailureCode.invalidArgument,
+              'a client stream returns exactly one result',
+            );
+          }
+          hasResult = true;
         }
         final checked = item.check(value);
         if (identical(itemShape, item)) return checked as T;
@@ -129,7 +133,7 @@ final class _StreamEntry {
     return result.transform(
       StreamTransformer.fromHandlers(
         handleDone: (sink) {
-          if (count == 0) {
+          if (!hasResult) {
             sink.addError(
               const StreamFailure(
                 StreamFailureCode.invalidArgument,

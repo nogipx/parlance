@@ -174,7 +174,10 @@ final class _DataBridge<T> {
       onClosed: _closed,
     );
   }
+
   late final BoundedStreamBridge<T> _bridge;
+
+  // Release callbacks and their captured objects when the bridge closes.
   Stream<T> Function()? _source;
   CancellationToken? _cancel;
   StreamFailure Function()? _cancelFailure;

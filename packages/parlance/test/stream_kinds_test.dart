@@ -172,6 +172,44 @@ Map<String, Object?> _emptyTo(() value) => {};
 Object? _emptyAt(() value, int index) => null;
 
 void main() {
+  for (final replies in [
+    <int>[],
+    [1, 2],
+  ]) {
+    test('client stream rejects ${replies.length} replies', () async {
+      final fixture = _Fixture();
+      addTearDown(fixture.close);
+      await fixture.start(false, false);
+      fixture.producer.raw.defineStream(
+        ClientStreamDescriptor(
+          'producer/transfer.replies',
+          input: const IntType(),
+          type: const IntType(),
+          callers: Callers.anyone,
+        ),
+        (_) => Stream.fromIterable(replies),
+      );
+      final response = fixture.consumer.raw.openStream(
+        'producer/transfer.replies',
+        (),
+        const RecordShape<()>(
+          {},
+          to: _emptyTo,
+          from: _emptyFrom,
+          get: _emptyAt,
+        ),
+        const PlainShape(IntType()),
+        kind: 'clientStream',
+        input: const Stream<int>.empty(),
+        inputShape: const PlainShape(IntType()),
+      );
+      await expectLater(
+        response.toList(),
+        throwsA(failure(StreamFailureCode.invalidArgument)),
+      );
+    });
+  }
+
   for (final remoteOwner in [false, true]) {
     for (final remoteConsumer in [false, true]) {
       group('owner=$remoteOwner consumer=$remoteConsumer', () {
