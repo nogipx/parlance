@@ -431,9 +431,17 @@ final class WaitStep extends Step {
 
 // --- Links -------------------------------------------------------------------
 
-/// What a link does when it fires while it runs: [single] lets the new
-/// one go, [queue] runs it after (up to its queue's limit).
-enum RunMode { single, queue }
+/// What to do when a new event arrives during a run.
+enum RunMode {
+  /// Skip it.
+  single,
+
+  /// Wait in order up to the configured queue limit.
+  queue,
+
+  /// Keep only the newest waiting event. An active command can finish.
+  latest,
+}
 
 /// One link: when one of [triggers] fires, and [only] holds, it does
 /// [steps], in order.
@@ -454,11 +462,13 @@ final class Link {
     final m = _map(v, 'link');
     final id = _str(m['id'], 'id');
     final what = 'link $id';
+    if (_list(m['do']).isEmpty) _bad('$what.do: expected at least one step');
     if (!m.containsKey('when')) _bad('$what: when it runs (when)');
     final mode = switch (m['mode']) {
       null || 'single' => RunMode.single,
       'queue' => RunMode.queue,
-      final x => _bad('$what.mode: single or queue, not $x'),
+      'latest' => RunMode.latest,
+      final x => _bad('$what.mode: single, queue or latest, not $x'),
     };
     final triggers = [
       for (final (i, t) in _list(m['when']).indexed)

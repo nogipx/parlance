@@ -1,7 +1,5 @@
-/// Reactions written as data and run by the participant that owns them:
-/// when a fact is said, a state changes, time passes or a button is
-/// pressed, and what the link asks holds, it calls commands, in order, as
-/// its owner.
+/// Connect module contracts with typed Dart reactions or JSON rules.
+/// Calls run with the permissions of the participant that owns the rules.
 library;
 
 export 'src/engine.dart';

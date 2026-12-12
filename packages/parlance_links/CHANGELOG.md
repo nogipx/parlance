@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0
+
+- Install typed reactions to facts and state changes with generated command parameters, filters and debounce.
+- Add a latest-pending execution mode and report skipped events with `onSkip`.
+- Check JSON mappings against available descriptors, reject empty action lists and isolate unreadable conditions.
+- Read committed state events directly with Parlance 0.4.3. Apply the conversation budget even on light hosts.
+- Add typed state conditions, throttle, hold and delay policies.
+- Manage rules independently and inspect dependencies, activity and outcomes.
+- Breaking for exhaustive switches on `RunMode`. Include `latest` alongside `single` and `queue`.
+
 ## 0.3.0
 
 - Require parlance 0.4.0; link references resolve exact word addresses without aliases.

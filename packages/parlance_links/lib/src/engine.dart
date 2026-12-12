@@ -3,6 +3,25 @@ import 'dart:async';
 import 'package:parlance/tools.dart';
 
 import 'model.dart';
+import 'validation.dart';
+
+part 'rule.dart';
+part 'active.dart';
+part 'management.dart';
+
+/// Why a received trigger did not start a run.
+enum SkipReason {
+  busy,
+  full,
+  superseded,
+  condition,
+  throttled,
+  conversationLimit,
+  accessChanged,
+}
+
+/// A decision made before the first step of a run.
+typedef LinkSkip = ({String id, SkipReason reason});
 
 /// A trigger of the owner's that links name by a key of their own
 /// (`{sms: "!lights"}`): it stands for one of the triggers links know
@@ -54,11 +73,12 @@ final class LinkRun {
 final class Links {
   Links(
     IParticipant participant, {
-    required this.vocabulary,
+    this.vocabulary = 'rules',
     Callers? pressers,
     List<TriggerExtension> extensions = const [],
     this.onError,
     this.onRun,
+    this.onSkip,
     this.conversationLimit = 16,
   }) : participant = participant.raw,
        pressers = pressers ?? Callers.anyone,
@@ -73,15 +93,18 @@ final class Links {
   /// Told of every run that ended.
   final void Function(LinkRun run)? onRun;
 
-  /// How many runs one conversation may start: what follows from one
-  /// message ends there, so links that set each other off stop.
+  /// Observe skipped events without retaining their payloads.
+  final void Function(LinkSkip skip)? onSkip;
+
+  /// Admission budget per conversation in the last 256 tracked conversations.
   final int conversationLimit;
 
   List<Link> _links = const [];
   List<LinkProblem> _problems = const [];
   final Map<String, _Active> _active = {};
+  final _typed = <String, Rule<Object?>>{};
+  final _translated = <ExtensionTrigger, Trigger>{};
   final Map<String, int> _conversations = {};
-  final List<StreamSubscription<Object?>> _watching = [];
   IStateHandle? _buttons;
   IHandle? _press;
   List<Object?> _shown = const [];
@@ -103,15 +126,40 @@ final class Links {
   /// What the last [load] could not take.
   List<LinkProblem> get problems => _problems;
 
-  /// Takes [json] as all its links, in place of those it had: each link
-  /// that cannot be taken is told in [problems] and left out, the others
-  /// run. Completes once the states they read are known: a read that
-  /// fails, is not of the registry's now, or is one the participant may
-  /// not read leaves the links not started, the failure told in [onError];
-  /// load again once it is known.
-  Future<void> load(List<Object?> json) async {
-    final load = ++_loads;
+  /// Replace all rules at once. Invalid definitions leave the previous
+  /// subscriptions intact. No vocabulary is published for Dart rules.
+  void install(Iterable<Rule<Object?>> rules) {
+    if (_disposed) throw StateError('Links disposed');
+    final next = <String, _Active>{};
+    for (final rule in rules) {
+      final link = rule._link();
+      if (next.containsKey(link.id)) {
+        throw ArgumentError('Duplicate rule ${link.id}');
+      }
+      next[link.id] = _Active(this, link, rule);
+    }
+    _loads++;
     _stop();
+    _problems = const [];
+    _links = List.unmodifiable(next.values.map((a) => a.link));
+    _active.addAll(next);
+    for (final a in next.values) {
+      _typed[a.link.id] = a.rule!;
+      a.start();
+    }
+  }
+
+  /// Replace the current rules with the valid entries from [json].
+  /// A failed catalog request leaves the previous rules running. An unreadable
+  /// condition prevents only the rules that need that state from starting.
+  Future<void> load(List<Object?> json) async {
+    if (_disposed) throw StateError('Links disposed');
+    final load = ++_loads;
+    final catalog = json.isEmpty
+        ? null
+        : RuleCatalog(await participant.describe());
+    if (_disposed || load != _loads) return;
+    final translated = <ExtensionTrigger, Trigger>{};
     final links = <Link>[];
     final problems = <LinkProblem>[];
     final ids = <String>{};
@@ -119,11 +167,17 @@ final class Links {
       final at = j is Map && j['id'] is String ? j['id']! as String : '#$i';
       try {
         final link = Link.parse(j);
-        if (!ids.add(link.id)) throw FormatException('id ${link.id} twice');
+        catalog!.check(link);
         for (final t in link.triggers) {
           if (t is ExtensionTrigger) {
             try {
-              _resolve(t);
+              final resolved = _resolve(t);
+              if (resolved is ExtensionTrigger) {
+                throw const FormatException(
+                  'an extension must resolve to a built-in trigger',
+                );
+              }
+              translated[t] = resolved;
             } on FormatException {
               rethrow;
             } on Object catch (e) {
@@ -132,64 +186,62 @@ final class Links {
             }
           }
         }
+        if (!ids.add(link.id)) throw FormatException('id ${link.id} twice');
         links.add(link);
       } on FormatException catch (e) {
         problems.add(LinkProblem(at, e.message));
       }
     }
+    Set<String> inputs(Link l) => {
+      if (l.enabled) ...{...?l.only?.reads, ...?l.button?.lit?.reads},
+    };
+    final reads = {for (final l in links) ...inputs(l)};
+    final failed = <String>{};
+    await Future.wait(
+      reads.map((state) async {
+        try {
+          await participant.fetch(state, keep: false);
+          if (participant.status(state) is WordNotPermitted) {
+            throw StateError('may not read $state');
+          }
+        } on Object catch (e, st) {
+          failed.add(state);
+          if (!_disposed && load == _loads) _err(e, st);
+        }
+      }),
+    );
+    if (_disposed || load != _loads) return;
+    if (!participant.synced && links.isNotEmpty) {
+      final error = StateError('the registry is not reachable now');
+      _err(error);
+      throw error;
+    }
+    links.removeWhere((l) {
+      final unavailable = inputs(l).intersection(failed);
+      if (unavailable.isEmpty) return false;
+      problems.add(LinkProblem(l.id, 'Cannot read ${unavailable.join(', ')}'));
+      return true;
+    });
+    _stop();
     _links = List.unmodifiable(links);
     _problems = List.unmodifiable(problems);
-    final reads = {
-      for (final l in links)
-        if (l.enabled) ...{...?l.only?.reads, ...?l.button?.lit?.reads},
-    };
-    // A read that fails, is not of the registry's now, or names a state
-    // the participant may not read leaves what the links read unknown:
-    // starting them would run them on stale, empty or none. Told in
-    // onError; load again once it is known.
-    Object? unknown;
-    await Future.wait([
-      for (final s in reads)
-        participant
-            .fetch(s)
-            .then(
-              (_) {},
-              onError: (Object e, StackTrace st) {
-                unknown ??= e;
-                _err(e, st);
-              },
-            ),
-    ]);
-    if (!participant.synced) {
-      _err(unknown ??= StateError('the registry is not reachable now'));
-    }
-    for (final s in reads) {
-      if (participant.status(s) case WordNotPermitted()) {
-        _err(unknown ??= StateError('may not read $s'));
-        break;
+    for (final l in links) {
+      for (final t in l.triggers.whereType<ExtensionTrigger>()) {
+        _translated[t] = translated[t]!;
       }
     }
-    // A load made while this one read its states is the one that runs.
-    if (_disposed || load != _loads || unknown != null) return;
-    _defineButtons();
-    if (reads.isNotEmpty) {
-      _watching.add(
-        participant.changes(reads).listen((_) => _showButtons(), onError: _err),
-      );
-    }
-    for (final c in {
-      for (final l in links)
-        if (l.button != null) ..._firstCall(l).map((s) => s.command),
-    }) {
-      _watching.add(
-        participant
-            .statusChanges(c)
-            .listen((_) => _showButtons(), onError: _err),
-      );
-    }
+    _syncButtons();
     for (final l in links) {
       if (l.enabled) _active[l.id] = _Active(this, l)..start();
     }
+  }
+
+  void _syncButtons() {
+    if (!_links.any((l) => l.enabled && l.button != null)) {
+      _disposeButtons();
+      return;
+    }
+    if (_buttons == null) _defineButtons();
     _showButtons();
   }
 
@@ -301,12 +353,34 @@ final class Links {
   }
 
   bool _holds(Condition c) => switch (c) {
-    StateIs(:final state, :final key, :final test) => test.matches(
-      participant.read(state, key: key),
-    ),
+    StateIs(:final state, :final key, :final test) =>
+      participant.synced &&
+          participant.status(state) is WordReady &&
+          switch (participant.read(state, key: key)) {
+            null => false,
+            final value => test.matches(value),
+          },
     AllOf(:final all) => all.every(_holds),
     AnyOf(:final any) => any.any(_holds),
   };
+
+  // A light remote host cannot verify a parent after it leaves the feed.
+  // Match our own outgoing call ids locally for budgeting only. This never
+  // grants an identity or tells the host to trust a conversation.
+  final _outgoing = <String, String>{};
+
+  String _conversation(Cause? cause, String id) {
+    final root = cause?.conversationOf(id) ?? id;
+    return _outgoing[root] ?? root;
+  }
+
+  String? _trackCall(String? conversation) {
+    if (conversation == null) return null;
+    final id = newId();
+    _outgoing['${participant.who.whole.selector}#$id'] = conversation;
+    if (_outgoing.length > 256) _outgoing.remove(_outgoing.keys.first);
+    return id;
+  }
 
   /// Whether one more run may start in conversation [id].
   bool _mayStart(String id) {
@@ -328,10 +402,12 @@ final class Links {
       a.stop();
     }
     _active.clear();
-    for (final s in _watching) {
-      unawaited(s.cancel());
-    }
-    _watching.clear();
+    _typed.clear();
+    _translated.clear();
+    _disposeButtons();
+  }
+
+  void _disposeButtons() {
     _buttons?.dispose();
     _buttons = null;
     _press?.dispose();
@@ -343,303 +419,6 @@ final class Links {
   Future<void> dispose() async {
     _disposed = true;
     _stop();
-  }
-}
-
-/// A link that runs: its triggers heard, its runs one at a time.
-final class _Active {
-  _Active(this.links, this.link);
-
-  final Links links;
-  final Link link;
-  final List<StreamSubscription<Object?>> _subs = [];
-  final Set<Timer> _timers = {};
-
-  /// When each throttle key last let a run go, and for how long it holds
-  /// the next back: one past its hold is forgotten, so a throttle per
-  /// sender keeps only the senders it holds back now.
-  final Map<String, ({DateTime at, Duration every})> _throttled = {};
-
-  /// The runs waiting their turn, each with what tells its end.
-  final List<(void Function(), Completer<String?>)> _queue = [];
-  bool _running = false;
-  bool _stopped = false;
-
-  /// Completes when the link stops: a run waiting in a step ends then.
-  final Completer<void> _halt = Completer();
-
-  IRawParticipant get _p => links.participant;
-
-  void start() {
-    for (final t in link.triggers) {
-      if (t is ExtensionTrigger) {
-        final e = links._extensionOf(t);
-        final base = e.translate(t.raw);
-        _hear(
-          base,
-          as: t.throttles.isEmpty ? base.throttles : t.throttles,
-          accept: e.accept == null ? null : (d) => e.accept!(d, t.raw),
-        );
-      } else {
-        _hear(t, as: t.throttles);
-      }
-    }
-  }
-
-  void _hear(
-    Trigger t, {
-    required List<Throttle> as,
-    Object? Function(Object? data)? accept,
-  }) {
-    void fireWith(Object? data, {Cause? cause, String? id}) {
-      final Object? d;
-      try {
-        d = accept == null ? data : accept(data);
-      } on Object catch (e, st) {
-        // The owner's to hear; what fired is let go.
-        links._err(e, st);
-        return;
-      }
-      if (d == null) return;
-      unawaited(fire(t, d, cause: cause, id: id, throttles: as));
-    }
-
-    switch (t) {
-      case FactTrigger(:final fact, :final where):
-        _subs.add(
-          _p.facts(fact).listen((m) {
-            if (where.matches(m.payload)) {
-              fireWith(m.payload, cause: m.cause, id: m.id);
-            }
-          }, onError: links._err),
-        );
-      case StateTrigger():
-        _watchState(t, fireWith);
-      case EveryTrigger(:final interval):
-        _timers.add(
-          Timer.periodic(interval, (_) => fireWith(<String, Object?>{})),
-        );
-      case ButtonTrigger():
-        break;
-      case ExtensionTrigger():
-        throw StateError('an extension stands for one links know');
-    }
-  }
-
-  void _watchState(
-    StateTrigger t,
-    void Function(Object? data, {Cause? cause, String? id}) fireWith,
-  ) {
-    var seen = false;
-    Object? previous;
-    Timer? holding;
-    void fireNow(Object? before, Object? value) => fireWith({
-      'state': t.state,
-      'key': ?t.key,
-      'value': value,
-      'previous': before,
-    });
-    void fires(Object? before, Object? value) {
-      if (holding case final h?) {
-        h.cancel();
-        _timers.remove(h);
-      }
-      holding = null;
-      final hold = t.holdFor;
-      if (hold == null) return fireNow(before, value);
-      late final Timer timer;
-      timer = Timer(hold, () {
-        _timers.remove(timer);
-        holding = null;
-        fireNow(before, value);
-      });
-      _timers.add(holding = timer);
-    }
-
-    _subs.add(
-      _p.watch(t.state, key: t.key).listen((value) {
-        final before = previous;
-        previous = value;
-        if (holding case final h? when !t.holds(value)) {
-          h.cancel();
-          _timers.remove(h);
-          holding = null;
-        }
-        if (!seen) {
-          seen = true;
-          if (t.already && value != null && t.holds(value)) {
-            fires(null, value);
-          }
-          return;
-        }
-        if (value == null) return;
-        if (before == null) {
-          // A value come where there was none is no change.
-          if (t.already && t.holds(value)) fires(null, value);
-          return;
-        }
-        if (t.fires(before, value)) fires(before, value);
-      }, onError: links._err),
-    );
-  }
-
-  /// Fires the link with [data], from the message [id] of [cause]: it
-  /// runs unless a throttle, its only or its mode hold it back. With
-  /// [wait], answers when the run ended: null when it did all, else why
-  /// not; else at once.
-  Future<String?> fire(
-    Trigger t,
-    Object? data, {
-    Cause? cause,
-    String? id,
-    List<Throttle>? throttles,
-    bool wait = false,
-  }) async {
-    if (_stopped) return 'stopped';
-    final now = _p.clock.now();
-    final keys = <String>[];
-    for (final (i, th) in (throttles ?? t.throttles).indexed) {
-      final key = '$i:${th.per == null ? '' : jsonAt(data, th.per!)}';
-      final last = _throttled[key]?.at;
-      if (last != null && now.difference(last) < th.every) {
-        return 'not again so soon';
-      }
-      keys.add(key);
-    }
-    if (link.only case final only? when !links._holds(only)) {
-      return 'only when $only';
-    }
-    final conversation = id == null ? null : cause?.conversationOf(id) ?? id;
-    if (conversation != null && !links._mayStart(conversation)) {
-      links._err(
-        StateError(
-          'link ${link.id}: more than ${links.conversationLimit} runs '
-          'followed from $conversation; stopped',
-        ),
-      );
-      return 'too many runs from one message';
-    }
-    if (_running) {
-      if (link.mode == RunMode.single) return 'already running';
-      if (_queue.length >= link.queueLimit) return 'its queue is full';
-    }
-    final held = throttles ?? t.throttles;
-    for (final (i, k) in keys.indexed) {
-      _throttled[k] = (at: now, every: held[i].every);
-    }
-    if (_throttled.length > 256) {
-      _throttled.removeWhere((_, v) => now.difference(v.at) >= v.every);
-    }
-    final done = Completer<String?>();
-    void go() => unawaited(_run(data, id, conversation, done));
-    if (_running) {
-      _queue.add((go, done));
-    } else {
-      go();
-    }
-    return wait ? done.future : null;
-  }
-
-  Future<void> _run(
-    Object? data,
-    String? parent,
-    String? conversation,
-    Completer<String?> done,
-  ) async {
-    _running = true;
-    String? why;
-    try {
-      why = await _steps(data, parent, conversation);
-    } on Object catch (e, st) {
-      why = '$e';
-      links._err(e, st);
-    }
-    _running = false;
-    if (!done.isCompleted) done.complete(why);
-    try {
-      links.onRun?.call(LinkRun(link, data, why));
-    } on Object catch (e, st) {
-      // The host's to hear: the runs waiting go on.
-      links._err(e, st);
-    }
-    if (_queue.isNotEmpty && !_stopped) _queue.removeAt(0).$1();
-  }
-
-  Future<String?> _steps(
-    Object? data,
-    String? parent,
-    String? conversation,
-  ) async {
-    final cause = parent == null
-        ? null
-        : Cause(_p.who, parent: parent, conversation: conversation);
-    final calls = link.steps.length;
-    for (final (i, s) in link.steps.indexed) {
-      if (_stopped) return 'stopped';
-      switch (s) {
-        case WaitStep(:final duration):
-          // Stopping ends the wait: a run is not held for its whole
-          // length by a link that is gone.
-          final waited = Completer<void>();
-          final timer = Timer(duration, waited.complete);
-          _timers.add(timer);
-          await Future.any([waited.future, _halt.future]);
-          timer.cancel();
-          _timers.remove(timer);
-          if (_stopped) return 'stopped';
-        case CallStep(:final command, :final params, :final orContinue):
-          // Stopping ends the wait for an answer too: the call goes on
-          // as the registry has it, the run does not.
-          final r = await Future.any([
-            _p.call(command, _resolve(params, data), cause: cause),
-            _halt.future.then((_) => null),
-          ]);
-          if (r == null || _stopped) return 'stopped';
-          if (r is CallDone || orContinue) continue;
-          final whyNot = r.why ?? '$r';
-          return calls == 1
-              ? whyNot
-              : 'step ${i + 1} of $calls ($command)'
-                    '${i == 0 ? '' : ', after ${i == 1 ? 'step 1' : 'steps 1-$i'} done'}'
-                    ': $whyNot';
-      }
-    }
-    return null;
-  }
-
-  /// [v] with each `$trigger.<path>` the value at that path in [data].
-  static Object? _resolveValue(Object? v, Object? data) => switch (v) {
-    final String s when s == r'$trigger' => data,
-    final String s when s.startsWith(r'$trigger.') => jsonAt(
-      data,
-      s.substring(9),
-    ),
-    final Map<Object?, Object?> m => {
-      for (final e in m.entries) '${e.key}': _resolveValue(e.value, data),
-    },
-    final List<Object?> l => [for (final x in l) _resolveValue(x, data)],
-    _ => v,
-  };
-
-  static Map<String, Object?> _resolve(
-    Map<String, Object?> params,
-    Object? data,
-  ) => {for (final e in params.entries) e.key: ?_resolveValue(e.value, data)};
-
-  void stop() {
-    _stopped = true;
-    if (!_halt.isCompleted) _halt.complete();
-    for (final s in _subs) {
-      unawaited(s.cancel());
-    }
-    for (final t in [..._timers]) {
-      t.cancel();
-    }
-    // What waited its turn is told it will not run: a press waiting on it
-    // (a command's call) ends, rather than hold the call to its deadline.
-    for (final (_, done) in _queue) {
-      if (!done.isCompleted) done.complete('stopped');
-    }
-    _queue.clear();
+    _links = const [];
   }
 }
