@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:parlance/tools.dart';
 import 'package:test/test.dart';
 import 'package:parlance/src/registry/registry.dart' show RawRegistry;
@@ -65,24 +66,37 @@ void main() {
     expect(r.readAll('a.chime'), isEmpty);
   });
 
-  test('the late end of a call takes the place of its timeout in what is '
-      'kept', () async {
-    final r = Registry(limits: HostLimits(retainBytes: 2000));
-    r.defineCommand(
-      CommandDescriptor(
-        'a.slow',
-        callers: Callers.only(['user']),
-        deadline: const Duration(milliseconds: 1),
-      ),
-      (_) => Future<void>.delayed(const Duration(milliseconds: 10)),
-    );
-    await Future.wait([
-      for (var i = 0; i < 50; i++) r.call('a.slow', {}, by: user, id: 't$i'),
-    ]);
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    for (var i = 0; i < 50; i++) {
-      expect(r.callRecord('t$i')?.late, isTrue, reason: 't$i');
-    }
+  test('late results replace timeouts within the retention budget', () {
+    fakeAsync((time) {
+      const deadline = Duration(seconds: 1);
+      final finish = Completer<void>();
+      final r = Registry(limits: HostLimits(retainBytes: 2000));
+      r.defineCommand(
+        CommandDescriptor(
+          'a.slow',
+          callers: Callers.only(['user']),
+          deadline: deadline,
+        ),
+        (_) => finish.future,
+      );
+      final ids = List.generate(50, (i) => 't$i');
+      for (final id in ids) {
+        unawaited(r.call('a.slow', {}, by: user, id: id));
+      }
+
+      time.elapse(deadline);
+      for (final id in ids) {
+        expect(r.callRecord(id)?.result, isA<CallTimedOut>(), reason: id);
+      }
+
+      finish.complete();
+      time.flushMicrotasks();
+      for (final id in ids) {
+        final record = r.callRecord(id);
+        expect(record?.late, isTrue, reason: id);
+        expect(record?.result, isA<CallDone<Object?>>(), reason: id);
+      }
+    });
   });
 
   test('no recent facts are asked for by a count of none or less', () {
