@@ -4,7 +4,10 @@ A language the parts of an app speak to each other in: states, commands,
 queries, facts and data streams, who may say what, why each thing happened, and a journal
 of it all.
 
-Start with the [Dart tutorial](website/pages/quickstart.md), [build Field Notes](website/pages/fieldnotes.md) or [run the documentation site](website/README.md).
+Read the [documentation](https://nogipx.github.io/parlance/), try the
+[playground](https://nogipx.github.io/parlance/playground.html) or
+[build Field Notes](https://nogipx.github.io/parlance/fieldnotes.html).
+See the [website README](website/README.md) to run the site locally.
 
 | Package | What it is |
 |---|---|
