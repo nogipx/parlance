@@ -1,0 +1,79 @@
+import {chromium} from 'playwright-core'
+import {readdirSync,existsSync,readFileSync} from 'node:fs'
+import {pathToFileURL} from 'node:url'
+import assert from 'node:assert/strict'
+// Keep the runnable owner and vocabulary in sync with the tutorial.
+const tutorial = readFileSync('pages/quickstart.md','utf8')
+for (const name of ['lamp.dart','main.dart']){
+  const code = readFileSync('../packages/parlance/example/lamp/'+name,'utf8')
+  assert(tutorial.includes(code.replace("import 'lamp.dart'", "import 'package:lamp_demo/lamp.dart'")),name)
+}
+const browser = await chromium.launch({channel:'chrome'})
+try {
+  const page = await browser.newPage()
+  const errors = []
+  page.on('pageerror', e => errors.push(e.message))
+  const files = readdirSync('dist').filter(name=>name.endsWith('.html'))
+  for (const width of [1440,390]){
+    await page.setViewportSize({width,height:920})
+    for (const name of files){
+      await page.goto(pathToFileURL('dist/'+name).href)
+      await page.evaluate(()=>document.fonts.ready)
+      assert(await page.locator('.brand img').evaluate(img=>img.complete && img.naturalWidth>0),'logo failed to load')
+      const broken = await page.evaluate(()=>[...document.links].map(a=>a.getAttribute('href')).filter(h=>h.startsWith('#')&&!document.getElementById(h.slice(1))))
+      assert.deepEqual(broken,[],name)
+      for (const href of await page.locator('a').evaluateAll(as=>as.map(a=>a.getAttribute('href')))){
+        if(!/^(https:|#)/.test(href)) assert(existsSync('dist/'+href),href)
+      }
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),name+' overflow at '+width)
+      if(name==='playground.html'){
+        const idle = async () => page.waitForSelector('#send:enabled',{timeout:5000})
+        const press = async id => {await page.click('#'+id); await idle()}
+        const select = async (id,value)=>{await page.selectOption('#'+id,value);await idle()}
+        const writes = () => page.locator('[data-kind=write]').count()
+        await idle()
+        await press('send')
+        assert.equal(await page.textContent('output'),'true')
+        assert.equal(await writes(),1)
+        await press('send')
+        assert.equal(await writes(),1)
+        await select('caller','bob')
+        await press('toggle')
+        assert.match(await page.textContent('#reply'),/notPermitted/)
+        assert.equal(await page.textContent('output'),'true')
+        await select('policy','all')
+        await press('toggle')
+        assert.equal(await page.textContent('output'),'false')
+        assert.equal(await writes(),2)
+        assert.match(await page.textContent('#journal'),/guest\/bob/)
+        if(process.env.PREVIEW) await page.screenshot({path:process.env.PREVIEW+'lab'+width+'.png',fullPage:true})
+        await press('sample')
+        await press('send')
+        assert.match(await page.textContent('#reply'),/invalidParams/)
+        await press('restore')
+        await press('send')
+        assert.equal(await page.textContent('output'),'true')
+        await press('clear')
+        assert.equal(await writes(),0)
+      }
+      if(name==='index.html'){
+        if(process.env.PREVIEW) await page.screenshot({path:process.env.PREVIEW+width+'.png'})
+        await page.waitForSelector('#toggle:enabled')
+        assert.equal(await page.textContent('output'),'false')
+        await page.click('#toggle')
+        await page.waitForSelector('#toggle:enabled')
+        assert.equal(await page.textContent('output'),'true')
+        await page.click('#toggle')
+        await page.waitForSelector('#toggle:enabled')
+        assert.equal(await page.textContent('output'),'false')
+        if(width<800){await page.click('#menu'); await page.click('nav a[href="state.html"]'); await page.waitForURL('**/state.html'); await page.click('#find')}
+        else await page.keyboard.press('/')
+        await page.fill('input','WordMismatch')
+        await page.keyboard.press('Enter')
+        await page.waitForURL('**/outcomes.html')
+      }
+    }
+  }
+  assert.deepEqual(errors,[])
+  console.log('Verified navigation, search, lamp and layout on '+files.length+' pages at both widths.')
+} finally { await browser.close() }

@@ -56,7 +56,16 @@ A non-null override replaces the whole selector map; null inherits the declarati
 Overrides can precede publication and survive reconnect of the same target.
 Revocation updates statuses and discovery, clears inaccessible mirror values and
 stops active data streams. State/fact listeners keep their desired subscription;
-regrant refreshes states and resumes facts without replay.
+regrant refreshes states and resumes facts from the new grant. On reconnect,
+continuously permitted facts can replay within the retention window. An explicit
+`recent(n)` read checks current access. By default the host retains up to 100
+facts per address, subject to its byte budget. `HostLimits.light` retains none.
+
+Use `host.setParticipantAccess(who, allowed: ...)` before registration to
+restrict a principal and its owners to exact foreign addresses and roles.
+The publisher must also allow access. An empty map denies all foreign words.
+See the [access guide](https://github.com/nogipx/parlance/blob/main/website/pages/access.md)
+for reserved identities and registration authority.
 
 Access.warn permits an interaction and reports an unexpected dependency to the
 developer through logs and host.registry.accessWarnings. It does not request user
@@ -72,7 +81,7 @@ A vocabulary is made of **words**: a name and a type. There are seven kinds, lik
 | **state** | what is so now | `house.heat`, `house.light` | read and watch it; only its owner writes it |
 | **command** | a request to do something | `house.set_light`, `house.lock` | call it; exactly one handler answers |
 | **query** | a question that changes nothing | `orders.page`, `catalog.search` | ask it, again if need be; nothing of it is kept |
-| **fact** | what happened | `house.rang`, `house.motion` | hear it; nothing is kept after it is said |
+| **fact** | what happened | `house.rang`, `house.motion` | hear it; live delivery with bounded recent history |
 | **serverStream** | parameters → output sequence | `sensor.samples` | consume until it ends or you cancel |
 | **clientStream** | input sequence → result | `documents.save` | send input, await completion |
 | **bidiStream** | input sequence ↔ output sequence | `documents.preview` | send and receive within one operation |

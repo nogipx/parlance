@@ -4,13 +4,15 @@ A language the parts of an app speak to each other in: states, commands,
 queries, facts and data streams, who may say what, why each thing happened, and a journal
 of it all.
 
+Start with the [Dart tutorial](website/pages/quickstart.md) or [run the documentation site](website/README.md).
+
 | Package | What it is |
 |---|---|
-| `packages/parlance` | The language: the registry, participants and owners, remote, MCP. Its contract is `packages/parlance/skills/parlance-core`. |
+| `packages/parlance` | The language: the registry, participants and owners, remote sessions. Its contract is `packages/parlance/skills/parlance-core`. |
 | `packages/parlance_generator` | Typed words from a vocabulary written once. |
 | `packages/parlance_links` | Reactions written as data, run by the participant that owns them. |
 | `packages/parlance_journal` | The journal kept where it lasts, and read back. |
-
+| `packages/parlance_mcp` | Connect agents to running hosts and their logs. |
 | `apps/parlance_console` | Live host inspection and logs on macOS, plus journal playback on macOS and web. |
 | `examples/guests` | A host and two widlet guests: each guest a participant of the host's registry, one using the other's words and the host's, typed, through their words packages. |
 

@@ -1,0 +1,24 @@
+<section id="lab" aria-label="Run a command">
+<div class="reply" role="status">Last result <code id="reply">No calls yet</code></div>
+<div class="selectors">
+<label>Caller<select id="caller" disabled>
+<option value="ann">Ann · resident · local</option>
+<option value="bob">Bob · guest · RPC</option>
+</select></label>
+<label>Who can switch the lamp?<select id="policy" disabled>
+<option value="residents">Residents only</option>
+<option value="all">Everyone</option>
+</select></label>
+</div>
+<div class="address"><code>room/kitchen/lamp.set_power</code><span id="status"></span></div>
+<label for="params">Command parameters</label>
+<textarea spellcheck="false" id="params" maxlength="2048" rows="2">{"enabled": true}</textarea>
+<div class="actions">
+<button id="send" disabled>Run JSON</button>
+<button id="sample" disabled>Try invalid input</button>
+<button id="restore" disabled>Reset input</button>
+</div>
+<code id="feedback"></code>
+<div class="loghead"><strong>Host journal</strong><button id="clear">Clear view</button></div>
+<ol id="journal" aria-label="Recent host journal entries"></ol>
+</section>
