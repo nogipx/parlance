@@ -86,6 +86,55 @@ void main() {
       ]);
     });
 
+    test('duration milliseconds widen to integers in the read direction', () {
+      final duration = _state(const DurationType());
+      final integer = _state(const IntType());
+      expect(entryBreaks(integer, duration), isEmpty);
+      expect(entryBreaks(_state(const NumType()), duration), isEmpty);
+      expect(entryBreaks(duration, integer), [
+        const WordBreak('type.type', BreakKind.type, 'duration', 'int'),
+      ]);
+    });
+
+    test('a union fallback still checks fields of known variants', () {
+      const expected = UnionType('kind', {'point': _point}, unknown: true);
+      const live = UnionType('kind', {
+        'point': RecordType({'x': Field(TextType())}),
+        'line': RecordType({}),
+      });
+      expect(entryBreaks(_state(expected), _state(live)), [
+        const WordBreak(
+          'type.variants.point.fields.x.type.type',
+          BreakKind.type,
+          'int',
+          'text',
+        ),
+      ]);
+    });
+
+    test('a registry rejects unknown input variants even with a fallback', () {
+      const built = UnionType('kind', {
+        'point': _point,
+        'line': RecordType({}),
+      });
+      const live = UnionType('kind', {'point': _point}, unknown: true);
+      expect(
+        entryBreaks(
+          _command({'v': const Field(built)}),
+          _command({'v': const Field(live)}),
+        ),
+        [
+          const WordBreak(
+            'params.fields.v.type.variants',
+            BreakKind.value,
+            ['point', 'line'],
+            ['point'],
+            certain: false,
+          ),
+        ],
+      );
+    });
+
     test('a value made nullable breaks it; one made sure does not', () {
       expect(
         _said(_state(const IntType()), _state(const NullableType(IntType()))),

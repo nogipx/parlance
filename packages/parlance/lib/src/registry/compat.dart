@@ -6,11 +6,10 @@ import 'descriptors.dart';
 import 'json.dart';
 import 'words.dart';
 
-// Whether a word is what code was built against (SPEC §23.3, §6.5): one
-// rule for a vocabulary's kept schema and for a word met at run time.
+// Stored schemas and live descriptors use the same compatibility rules
+// (SPEC §§23.3, 6.5).
 
-/// What [w] says of itself: its kind and its types, as a schema entry;
-/// made once a word.
+/// Returns the cached schema for [w], including its kind and value types.
 Map<String, Object?> schemaOfWord(IWord w) => _schemas[w] ??= _schemaOf(w);
 
 final Expando<Map<String, Object?>> _schemas = Expando();
@@ -57,22 +56,16 @@ Map<String, Object?> _schemaOf(IWord w) => switch (w) {
   _ => throw ArgumentError('${w.name} is no word of a kind parlance knows'),
 };
 
-/// [schema], a word's schema entry or a schema of words by name, as one
-/// text saying only what the rule of §25.1 judges (SPEC §25.4): every
-/// object's keys in order, what a type or a field says for people (its
-/// descriptions) left out. Two schemas that say the same in another order
-/// of keys (one that went over a wire) are one text.
+/// Encodes a word or vocabulary for comparison (SPEC §25.4).
+/// Sorts keys and omits descriptive text that cannot affect compatibility.
 String canonicalSchema(Object? schema) => jsonEncode(
   schema is Map && !schema.containsKey('is')
       ? {for (final k in _sorted(schema.keys)) k: _entry(schema[k])}
       : _entry(schema),
 );
 
-/// The fingerprint of [schema] (SPEC §25.4): the SHA-256 of
-/// [canonicalSchema], in hex. One fingerprint is one schema, so a word told
-/// by fingerprint is judged as told by its schema; two fingerprints may
-/// still keep each other's promises, which only the rule says. Made once a
-/// schema object.
+/// SHA-256 of [canonicalSchema] in hexadecimal (SPEC §25.4).
+/// Different fingerprints still require a compatibility check.
 String fingerprintOf(Object? schema) {
   if (schema is Map) return _prints[schema] ??= _print(schema);
   return _print(schema);
@@ -158,35 +151,26 @@ Map<String, Object?> schemaOfDescriptor(Descriptor d) => switch (d) {
   FactDescriptor(:final type) => {'is': 'fact', 'type': type.toJson()},
 };
 
-/// What kind of promise a word met breaks (SPEC §25.1).
+/// How a live word can differ from its expected schema (SPEC §25.1).
 enum BreakKind {
-  /// It is another kind of word (a state where a command was), or keyed
-  /// otherwise.
+  /// The word kind or key changed.
   word,
 
-  /// A value of one type where another was: no value passes both.
+  /// The reader cannot accept the writer's type.
   type,
 
-  /// A bound one side holds values to and the other does not: a value
-  /// within one is outside the other.
+  /// The writer permits values outside the reader's bounds.
   bound,
 
-  /// A field one side needs and the other may not give, or one it gives
-  /// that the other refuses.
+  /// A required field may be absent, or the registry rejects an extra field.
   field,
 
-  /// An enum value or a variant one side may say and the other does not
-  /// know.
+  /// The writer can produce an unknown enum value or variant.
   value,
 }
 
-/// One place a word met breaks what code was built against it (SPEC
-/// §25.1): where ([path], into its schema entry), what kind of promise,
-/// what the code was built against ([was]) and what the word says now
-/// ([now]). [certain]: every use of the word meets it (a type changed, a
-/// field gone that is needed); else only some values do (a bound moved,
-/// an enum value added, a field that may be left out), and a part may
-/// never meet it.
+/// A difference at [path] between the expected [was] and live [now] schemas.
+/// A narrower bound, for example, affects only some values (SPEC §25.1).
 final class WordBreak {
   /// Const constructor.
   const WordBreak(
@@ -209,8 +193,7 @@ final class WordBreak {
   /// What the word says now.
   final Object? now;
 
-  /// Whether every use of the word meets it; false: only some
-  /// values do.
+  /// True for unconditional breaks, false for those that depend on the value.
   final bool certain;
 
   /// Its JSON.
@@ -254,9 +237,8 @@ bool sameBreaks(List<WordBreak> a, List<WordBreak> b) {
 bool keepsPromises(Object? before, Object? now) =>
     entryBreaks(before, now).isEmpty;
 
-/// What of [word] the code was built against does [live], the word met,
-/// break: empty when it keeps every promise. Judged once a pair: a
-/// status asked again answers at once.
+/// Compares [word] with [live] once per descriptor and word identity.
+/// Replacing a descriptor lets its cached comparisons be collected.
 List<WordBreak> wordBreaks(IWord word, Descriptor live) =>
     (_judged[live] ??= Map.identity())[word] ??= entryBreaks(
       schemaOfWord(word),
@@ -265,161 +247,173 @@ List<WordBreak> wordBreaks(IWord word, Descriptor live) =>
 
 final Expando<Map<IWord, List<WordBreak>>> _judged = Expando();
 
-/// The cache above is judged per live descriptor and reclaims with it:
-/// a word defined again does not pile entries up, and while a descriptor
-/// lives it holds one entry per word consulted, the memoization it is
-/// for.
-
-/// What of [built], a word's schema entry as code was built against it,
-/// [live], the entry of the word as defined, breaks (SPEC §25.1), every
-/// place at once.
+/// Lists all incompatibilities between the [built] and [live] schemas (SPEC §25.1).
 ///
-/// Judged as the data goes: what the code reads (a state's and a fact's
-/// values, an answer) it must be able to read as the word gives it now;
-/// what it gives (a command's or a query's params) the word must take
-/// now. So a reader is held to what a writer may give: a field added to
-/// what code reads breaks nothing (it is skipped), one taken from what it
-/// gives does (the registry refuses a field it does not know), and an
-/// integer reads where a number is read.
+/// The live word must accept parameters and stream input from existing code.
+/// Existing code must accept live state, facts, stream items and return values.
+/// Generated readers skip extra fields while the registry rejects them.
 List<WordBreak> entryBreaks(Object? built, Object? live) {
-  final b = _map(built);
-  final l = _map(live);
-  if (b['is'] != l['is']) {
-    return [WordBreak('is', BreakKind.word, b['is'], l['is'])];
+  final expected = _map(built);
+  final current = _map(live);
+  if (expected['is'] != current['is']) {
+    return [WordBreak('is', BreakKind.word, expected['is'], current['is'])];
   }
-  final out = <WordBreak>[];
-  if (b['key'] != l['key']) {
-    out.add(WordBreak('key', BreakKind.word, b['key'], l['key']));
+  final breaks = <WordBreak>[];
+  if (expected['key'] != current['key']) {
+    breaks.add(
+      WordBreak('key', BreakKind.word, expected['key'], current['key']),
+    );
   }
-  switch (b['is']) {
+  switch (expected['is']) {
     case 'serverStream' || 'clientStream' || 'bidiStream':
-      if (b['is'] != 'serverStream') {
-        _Judge(out, builtReads: false).read('input', l['input'], b['input']);
+      final registry = _Judge.registryReads(breaks);
+      if (expected['is'] != 'serverStream') {
+        registry.read('input', current['input'], expected['input']);
       }
-      _Judge(out, builtReads: false).read('params', l['params'], b['params']);
-      _Judge(out, builtReads: true).read('type', b['type'], l['type']);
+      registry.read('params', current['params'], expected['params']);
+      _Judge.clientReads(
+        breaks,
+      ).read('type', expected['type'], current['type']);
     case 'state' || 'fact':
-      _Judge(out, builtReads: true).read('type', b['type'], l['type']);
+      _Judge.clientReads(
+        breaks,
+      ).read('type', expected['type'], current['type']);
     case 'command' || 'query':
-      _Judge(out, builtReads: false).read('params', l['params'], b['params']);
-      if (b['returns'] case final r?) {
-        if (l['returns'] case final now?) {
-          _Judge(out, builtReads: true).read('returns', r, now);
-        } else if (_map(r)['type'] != 'nullable' && _map(r)['type'] != 'any') {
-          out.add(WordBreak('returns', BreakKind.type, _map(r)['type'], null));
-        }
+      _Judge.registryReads(
+        breaks,
+      ).read('params', current['params'], expected['params']);
+      final expectedReturn = expected['returns'];
+      if (expectedReturn == null) break;
+      final liveReturn = current['returns'];
+      if (liveReturn != null) {
+        _Judge.clientReads(breaks).read('returns', expectedReturn, liveReturn);
+        break;
+      }
+      // A command without a return value answers null.
+      final type = _map(expectedReturn)['type'];
+      if (type != 'nullable' && type != 'any') {
+        breaks.add(WordBreak('returns', BreakKind.type, type, null));
       }
   }
-  return out;
+  return breaks;
 }
 
 Map<Object?, Object?> _map(Object? v) => v is Map ? v : const {};
 
-/// One walk of a reader's type and a writer's: what the writer may give
-/// that the reader cannot take, said as code built against the word
-/// ([builtReads]: the reader) and the word now see it.
+/// Checks what a writer can produce against what its reader accepts.
 final class _Judge {
-  _Judge(this.out, {required this.builtReads});
+  _Judge.clientReads(this.out) : builtReads = true;
+  _Judge.registryReads(this.out) : builtReads = false;
 
   final List<WordBreak> out;
 
-  /// Whether the code built against the word reads (it skips fields it
-  /// does not know), or gives (the registry reads it, and refuses them).
+  /// True for values read by existing code, false for input to the registry.
   final bool builtReads;
 
-  /// A break at [path], [r] the reader's side and [w] the writer's.
+  // Diagnostics always show the built schema first, even for command input.
   void _add(
     String path,
     BreakKind kind,
-    Object? r,
-    Object? w, {
+    Object? reader,
+    Object? writer, {
     bool certain = true,
   }) => out.add(
     WordBreak(
       path,
       kind,
-      builtReads ? r : w,
-      builtReads ? w : r,
+      builtReads ? reader : writer,
+      builtReads ? writer : reader,
       certain: certain,
     ),
   );
 
-  void read(String at, Object? reader, Object? writer) {
-    final r = _map(reader);
-    final w = _map(writer);
-    final rt = r['type'];
-    final wt = w['type'];
-    if (rt == 'any') return;
-    if (wt == 'nullable') {
-      if (rt == 'nullable') return read('$at.of', r['of'], w['of']);
-      return _add('$at.type', BreakKind.type, rt, wt);
+  void read(String at, Object? readerSchema, Object? writerSchema) {
+    final reader = _map(readerSchema);
+    final writer = _map(writerSchema);
+    final readerType = reader['type'];
+    final writerType = writer['type'];
+    if (readerType == 'any') return;
+    if (writerType == 'nullable') {
+      if (readerType == 'nullable') {
+        return read('$at.of', reader['of'], writer['of']);
+      }
+      return _add('$at.type', BreakKind.type, readerType, writerType);
     }
-    if (rt == 'nullable') return read(at, r['of'], w);
-    if (rt != wt) {
-      // What was an int reads as a duration still (millis); a moment is
-      // a text now, and reading old millis data is told as a break.
-      final promoted =
-          rt == 'num' && (wt == 'int' || wt == 'duration') ||
-          rt == 'int' && wt == 'duration';
-      if (!promoted) return _add('$at.type', BreakKind.type, rt, wt);
+    if (readerType == 'nullable') return read(at, reader['of'], writer);
+    if (readerType != writerType && !_canWiden(readerType, writerType)) {
+      return _add('$at.type', BreakKind.type, readerType, writerType);
     }
-    switch (rt) {
+    switch (readerType) {
       case 'int' || 'num' || 'duration':
-        _bound(at, 'min', _min(r), _min(w), atLeast: true);
-        _bound(at, 'max', r['max'], w['max']);
+        _bound(at, 'min', _min(reader), _min(writer), atLeast: true);
+        _bound(at, 'max', reader['max'], writer['max']);
       case 'text':
-        _bound(at, 'maxLength', r['maxLength'], w['maxLength']);
+        _bound(at, 'maxLength', reader['maxLength'], writer['maxLength']);
       case 'enum':
-        // Code that reads it takes a value it does not know for its
-        // fallback; the registry, reading what code gives, refuses one.
-        if (builtReads && r['unknown'] != null) return;
-        final known = {...?(r['values'] as List?)};
-        if ((w['values'] as List? ?? const []).any((v) => !known.contains(v))) {
+        // Only generated readers can fall back to an unknown enum member.
+        if (builtReads && reader['unknown'] != null) return;
+        final known = {...?(reader['values'] as List?)};
+        if ((writer['values'] as List? ?? const []).any(
+          (v) => !known.contains(v),
+        )) {
           _add(
             '$at.values',
             BreakKind.value,
-            r['values'],
-            w['values'],
+            reader['values'],
+            writer['values'],
             certain: false,
           );
         }
       case 'custom':
-        if (r['name'] != w['name']) {
-          _add('$at.name', BreakKind.type, r['name'], w['name']);
+        if (reader['name'] != writer['name']) {
+          _add('$at.name', BreakKind.type, reader['name'], writer['name']);
         }
       case 'list':
-        _bound(at, 'maxItems', r['maxItems'], w['maxItems']);
-        read('$at.item', r['item'], w['item']);
+        _bound(at, 'maxItems', reader['maxItems'], writer['maxItems']);
+        read('$at.item', reader['item'], writer['item']);
       case 'map':
-        _bound(at, 'maxEntries', r['maxEntries'], w['maxEntries']);
-        read('$at.value', r['value'], w['value']);
+        _bound(at, 'maxEntries', reader['maxEntries'], writer['maxEntries']);
+        read('$at.value', reader['value'], writer['value']);
       case 'object':
-        _fields(at, _map(r['fields']), _map(w['fields']));
+        _fields(at, _map(reader['fields']), _map(writer['fields']));
       case 'oneOf':
-        if (r['key'] != w['key']) {
-          return _add('$at.key', BreakKind.type, r['key'], w['key']);
-        }
-        final rv = _map(r['variants']);
-        final wv = _map(w['variants']);
-        if (wv.keys.any((v) => !rv.containsKey(v)) &&
-            !(builtReads && r['unknown'] == true)) {
-          _add(
-            '$at.variants',
-            BreakKind.value,
-            rv.keys.toList(),
-            wv.keys.toList(),
-            certain: false,
-          );
-        }
-        for (final v in wv.keys) {
-          if (rv[v] case final variant?) {
-            _fields(
-              '$at.variants.$v',
-              _map(_map(variant)['fields']),
-              _map(_map(wv[v])['fields']),
-            );
-          }
-        }
+        _variants(at, reader, writer);
+    }
+  }
+
+  // Durations use integer milliseconds on the wire.
+  static bool _canWiden(Object? reader, Object? writer) =>
+      (reader == 'num' && (writer == 'int' || writer == 'duration')) ||
+      (reader == 'int' && writer == 'duration');
+
+  void _variants(
+    String at,
+    Map<Object?, Object?> reader,
+    Map<Object?, Object?> writer,
+  ) {
+    if (reader['key'] != writer['key']) {
+      return _add('$at.key', BreakKind.type, reader['key'], writer['key']);
+    }
+    final readerVariants = _map(reader['variants']);
+    final writerVariants = _map(writer['variants']);
+    if (writerVariants.keys.any((tag) => !readerVariants.containsKey(tag)) &&
+        !(builtReads && reader['unknown'] == true)) {
+      _add(
+        '$at.variants',
+        BreakKind.value,
+        readerVariants.keys.toList(),
+        writerVariants.keys.toList(),
+        certain: false,
+      );
+    }
+    for (final tag in writerVariants.keys) {
+      if (readerVariants[tag] case final variant?) {
+        _fields(
+          '$at.variants.$tag',
+          _map(_map(variant)['fields']),
+          _map(_map(writerVariants[tag])['fields']),
+        );
+      }
     }
   }
 
@@ -427,18 +421,26 @@ final class _Judge {
   static Object? _min(Map<Object?, Object?> t) =>
       t['min'] ?? (t['type'] == 'duration' ? 0 : null);
 
-  /// The reader's bound [name] holds every value the writer's lets.
+  /// Reports a bound if the writer can exceed the range accepted by the reader.
   void _bound(
     String at,
     String name,
-    Object? r,
-    Object? w, {
+    Object? readerLimit,
+    Object? writerLimit, {
     bool atLeast = false,
   }) {
-    if (r is! num) return;
-    final within = w is num && (atLeast ? w >= r : w <= r);
+    if (readerLimit is! num) return;
+    final within =
+        writerLimit is num &&
+        (atLeast ? writerLimit >= readerLimit : writerLimit <= readerLimit);
     if (!within) {
-      _add('$at.$name', BreakKind.bound, r, w, certain: false);
+      _add(
+        '$at.$name',
+        BreakKind.bound,
+        readerLimit,
+        writerLimit,
+        certain: false,
+      );
     }
   }
 
@@ -455,39 +457,45 @@ final class _Judge {
     Map<Object?, Object?> reader,
     Map<Object?, Object?> writer,
   ) {
-    for (final MapEntry(key: k, value: rf) in reader.entries) {
-      final wf = writer[k];
-      final need = _presence(rf) == 'required';
-      if (wf == null) {
-        if (need) _add('$at.fields.$k', BreakKind.field, 'required', null);
+    for (final MapEntry(key: name, value: readerField) in reader.entries) {
+      final writerField = writer[name];
+      final requiredByReader = _presence(readerField) == 'required';
+      if (writerField == null) {
+        if (requiredByReader) {
+          _add('$at.fields.$name', BreakKind.field, 'required', null);
+        }
         continue;
       }
-      // A field the writer may leave out the reader cannot do without;
-      // one with a default the registry gives, written or not.
-      final mayLack =
-          _presence(wf) == 'optional' && _map(wf)['default'] == null;
-      if (need && mayLack) {
+      // A default supplies a value even if the writer omits the field.
+      final mayBeAbsent =
+          _presence(writerField) == 'optional' &&
+          _map(writerField)['default'] == null;
+      if (requiredByReader && mayBeAbsent) {
         _add(
-          '$at.fields.$k',
+          '$at.fields.$name',
           BreakKind.field,
           'required',
           'optional',
           certain: false,
         );
       }
-      read('$at.fields.$k.type', _map(rf)['type'], _map(wf)['type']);
+      read(
+        '$at.fields.$name.type',
+        _map(readerField)['type'],
+        _map(writerField)['type'],
+      );
     }
-    // Code reading skips a field it does not know; the registry refuses
-    // one it is given.
+    // Only the registry rejects extra fields.
     if (builtReads) return;
-    for (final MapEntry(key: k, value: wf) in writer.entries) {
-      if (reader.containsKey(k)) continue;
+    for (final MapEntry(key: name, value: writerField) in writer.entries) {
+      if (reader.containsKey(name)) continue;
+      final presence = _presence(writerField);
       _add(
-        '$at.fields.$k',
+        '$at.fields.$name',
         BreakKind.field,
         null,
-        _presence(wf),
-        certain: _presence(wf) == 'required',
+        presence,
+        certain: presence == 'required',
       );
     }
   }
