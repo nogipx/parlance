@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:notes_words/notes_words.dart';
 import 'package:parlance/app.dart';
 import 'package:parlance/tools.dart' show HostRegistry;
+import 'package:parlance_links/parlance_links.dart';
 
 void main() {
   test('a note triggers the rule and preserves its causal trail', () async {
@@ -25,6 +26,47 @@ void main() {
     expect(session.pins.status(BoardCommand.clear), isA<WordReady>());
     await session.pins.clear();
     expect(session.pins.pinned.value, '');
+  });
+
+  test('a typed rule cannot call an ungranted parameterless command', () async {
+    final session = await Session.open(autoPin: false);
+    addTearDown(session.close);
+    await session.notes.add(text: 'First');
+    await session.pins.pin(noteId: 'n1');
+    final runs = <LinkRun>[];
+    final links = Links(session.links.participant, onRun: runs.add);
+    addTearDown(links.dispose);
+    links.install([
+      Rule.on(
+        notebook,
+        NotesFact.added,
+        id: 'clear',
+      ).send(board, BoardCommand.clear),
+    ]);
+    await session.notes.add(text: 'Second');
+    await links.participant.settle();
+    expect(runs.single.why, isNotNull);
+    expect(session.pins.pinned.value, 'n1');
+  });
+
+  test('the declarative pin rule uses the same generated contracts', () async {
+    final session = await Session.open(autoPin: false);
+    addTearDown(session.close);
+    await session.links.load([
+      {
+        'id': 'pin-new-note',
+        'mode': 'latest',
+        'when': {'fact': 'module/notes/notes.added'},
+        'do': {
+          'call': 'module/board/board.pin',
+          'params': {'noteId': r'$trigger.id'},
+        },
+      },
+    ]);
+    expect(session.links.problems, isEmpty);
+    final pin = session.pins.pinned.changes.firstWhere((id) => id == 'n1');
+    await session.notes.add(text: 'First');
+    await pin.timeout(const Duration(seconds: 3));
   });
 
   test('import refreshes state without inventing a user event', () async {

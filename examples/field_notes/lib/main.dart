@@ -41,13 +41,22 @@ class _FieldNotesState extends State<FieldNotes> {
         colorSchemeSeed: const Color(0xff709eff),
         scaffoldBackgroundColor: const Color(0xff10141c),
       ),
-      home: const NotebookScreen(),
+      home: NotebookScreen(
+        autoPin: widget.session.autoPin,
+        setAutoPin: (value) => setState(() => widget.session.autoPin = value),
+      ),
     ),
   );
 }
 
 class NotebookScreen extends StatefulWidget {
-  const NotebookScreen({super.key});
+  const NotebookScreen({
+    required this.autoPin,
+    required this.setAutoPin,
+    super.key,
+  });
+  final bool autoPin;
+  final ValueChanged<bool> setAutoPin;
   @override
   State<NotebookScreen> createState() => _NotebookScreenState();
 }
@@ -93,10 +102,14 @@ class _NotebookScreenState extends State<NotebookScreen> {
                           ?.copyWith(fontWeight: FontWeight.w700),
                     ),
                     const SizedBox(height: 8),
-                    const Text(
-                      'New notes are pinned automatically. Notes last until you reload.',
+                    const Text('Notes last until you reload.'),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Auto-pin new notes'),
+                      value: widget.autoPin,
+                      onChanged: widget.setAutoPin,
                     ),
-                    const SizedBox(height: 24),
+                    const SizedBox(height: 8),
                     TextField(
                       controller: draft,
                       enabled: !state.saving,

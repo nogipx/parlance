@@ -34,11 +34,7 @@ final class Session {
         WordAddress(board, BoardCommand.pin.name): WordRole.command,
       },
     );
-    final rule = host.participant(
-      automation,
-      vocabularies: [const WordSet.open('rules')],
-    );
-    links = Links(rule, vocabulary: 'rules');
+    links = Links(host.participant(automation));
   }
 
   final Host host;
@@ -50,7 +46,8 @@ final class Session {
   static Future<Session> open({LogScope? log, bool autoPin = true}) async {
     final session = Session._(Host(log: log), Notebook());
     try {
-      if (autoPin) await session.enableAutoPin();
+      session._installAutoPin();
+      if (!autoPin) session.autoPin = false;
       return session;
     } catch (_) {
       await session.close();
@@ -58,22 +55,22 @@ final class Session {
     }
   }
 
-  Future<void> enableAutoPin() async {
-    await links.load([
-      {
-        'id': 'pin-new-note',
-        'when': [
-          {'fact': WordAddress(notebook, NotesFact.added.name).toString()},
-        ],
-        'do': [
-          {
-            'call': WordAddress(board, BoardCommand.pin.name).toString(),
-            'params': {'noteId': r'$trigger.id'},
-          },
-        ],
-      },
-    ]);
-    if (links.problems.isNotEmpty) throw StateError(links.problems.join(', '));
+  void _installAutoPin() {
+    links.add(
+      Rule.on(notebook, NotesFact.added, id: 'pin-new-note')
+          .mode(RunMode.latest)
+          .call(board, BoardCommand.pin.from((note) => (noteId: note.id))),
+    );
+  }
+
+  bool get autoPin => links.status('pin-new-note')!.enabled;
+
+  set autoPin(bool value) {
+    if (value) {
+      links.enable('pin-new-note');
+    } else {
+      links.disable('pin-new-note');
+    }
   }
 
   Future<void> close() async {
