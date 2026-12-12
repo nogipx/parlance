@@ -1,8 +1,8 @@
 # Maintaining parlance
 
-The release flow, the frozen surface, and the rpc_dart dependency. Modeled on
-rpc_dart's MAINTAINING.md, leaner: no REUSE/SPDX headers, no shipped Agent
-Skills, no packages outside the pub workspace.
+This guide covers releases, API compatibility and the rpc_dart dependency.
+The core package ships the `parlance-core` Agent Skill under
+`packages/parlance/skills/parlance-core/`.
 
 ## Layout
 

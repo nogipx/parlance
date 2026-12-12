@@ -3,6 +3,7 @@
 ## 0.4.3
 
 - Add `IRawParticipant.watchEvents` to the tools API. Local and remote state observers receive each write with its identity and cause, separate from snapshots.
+- Finish owner cleanup even when a disposal hook throws. Prevent stale handles and queued callbacks from affecting replacement owners.
 
 ## 0.4.2
 
