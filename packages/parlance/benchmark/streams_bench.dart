@@ -140,12 +140,12 @@ Future<void> main(List<String> args) async {
       final owner = await participant('source', remoteOwner);
       final reader = await participant('reader', remoteReader);
       owner.raw.defineStream(
-        ServerStreamDescriptor('bench.server', type: const AnyType()),
+        ServerStreamDescriptor('source/bench.server', type: const AnyType()),
         (_) => values(),
       );
       owner.raw.defineStream(
         ClientStreamDescriptor(
-          'bench.client',
+          'source/bench.client',
           input: const AnyType(),
           type: const IntType(),
           callers: Callers.anyone,
@@ -154,7 +154,7 @@ Future<void> main(List<String> args) async {
       );
       owner.raw.defineStream(
         BidiStreamDescriptor(
-          'bench.bidi',
+          'source/bench.bidi',
           input: const AnyType(),
           type: const AnyType(),
           callers: Callers.anyone,
@@ -163,11 +163,12 @@ Future<void> main(List<String> args) async {
       );
       await owner.settle();
       final label = '${remoteOwner ? 'R' : 'L'}${remoteReader ? 'R' : 'L'}';
-      cases['$label.server'] = () =>
-          reader.raw.openStream('bench.server', (), _params, _any).length;
+      cases['$label.server'] = () => reader.raw
+          .openStream('source/bench.server', (), _params, _any)
+          .length;
       cases['$label.client'] = () async => (await reader.raw
           .openStream(
-            'bench.client',
+            'source/bench.client',
             (),
             _params,
             const PlainShape(IntType()),
@@ -178,7 +179,7 @@ Future<void> main(List<String> args) async {
           .single);
       cases['$label.bidi'] = () => reader.raw
           .openStream(
-            'bench.bidi',
+            'source/bench.bidi',
             (),
             _params,
             _any,

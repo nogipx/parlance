@@ -31,12 +31,12 @@ final class Host {
       vocabularies: [const WordSet.open('studio')],
     );
     program = p.defineState(
-      StateDescriptor('studio.program', type: const IntType()),
+      StateDescriptor('studio/studio.program', type: const IntType()),
     );
     for (var i = 0; i < words; i++) {
       p.defineState(
         StateDescriptor(
-          'studio.s$i',
+          'studio/studio.s$i',
           type: const RecordType({'v': Field(IntType())}),
           meta: const {'label': 'a state of the studio, with a label'},
         ),
@@ -44,7 +44,7 @@ final class Host {
     }
     p.defineCommand(
       CommandDescriptor(
-        'studio.ping',
+        'studio/studio.ping',
         params: const RecordType({'n': Field(IntType())}),
         callers: Callers.only(['widlet']),
       ),
@@ -94,23 +94,29 @@ Future<void> calls(bool wire) async {
   final host = Host();
   final g = await host.guest('a', wire: wire);
   for (var i = 0; i < 200; i++) {
-    await g.call('studio.ping', {'n': i});
+    final result = await g.call('studio/studio.ping', {'n': i});
+    if (!result.ok) throw StateError('ping failed: ${result.why}');
   }
   const n = 2000;
   final sw = Stopwatch()..start();
   for (var i = 0; i < n; i++) {
-    await g.call('studio.ping', {'n': i});
+    final result = await g.call('studio/studio.ping', {'n': i});
+    if (!result.ok) throw StateError('ping failed: ${result.why}');
   }
   final one = sw.elapsedMicroseconds;
   sw
     ..reset()
     ..start();
-  await Future.wait([
-    for (var i = 0; i < n; i++) g.call('studio.ping', {'n': i}),
+  final results = await Future.wait([
+    for (var i = 0; i < n; i++) g.call('studio/studio.ping', {'n': i}),
   ]);
+  final batch = sw.elapsedMicroseconds;
+  if (results.any((result) => !result.ok)) {
+    throw StateError('batch call failed');
+  }
   print(
     'call, answered at once:    ${us(one, n)} each waited for, '
-    '${us(sw.elapsedMicroseconds, n)} each of $n sent together',
+    '${us(batch, n)} each of $n sent together',
   );
   await g.dispose();
   await host.close();
@@ -122,10 +128,10 @@ Future<void> writes(bool wire) async {
   final host = Host();
   final g = await host.guest('a', wire: wire);
   final seen = g.defineState(
-    StateDescriptor('ga.seen', type: const IntType(), key: 'viewer'),
+    StateDescriptor('widlet/a/ga.seen', type: const IntType(), key: 'viewer'),
   );
   final level = g.defineState(
-    StateDescriptor('ga.level', type: const IntType()),
+    StateDescriptor('widlet/a/ga.level', type: const IntType()),
   );
   await g.flush();
   for (var i = 0; i < 200; i++) {
@@ -150,7 +156,7 @@ Future<void> writes(bool wire) async {
   }
   await g.flush();
   final many = sw.elapsedMicroseconds;
-  if (host.r.read('ga.seen', key: 'v4999') != keys - 1) {
+  if (host.r.read('widlet/a/ga.seen', key: 'v4999') != keys - 1) {
     throw StateError('the host does not have the last write');
   }
   print(
@@ -173,7 +179,7 @@ Future<void> fanOut(bool wire, int n) async {
   Completer<void>? all;
   final subs = [
     for (final g in guests)
-      g.watch('studio.program').listen((v) {
+      g.watch('studio/studio.program').listen((v) {
         if (v == want && ++heard == n) all?.complete();
       }),
   ];
