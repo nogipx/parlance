@@ -8,9 +8,12 @@ reads that record back after the fact: as **conversations** (a call and
 everything it led to, including how it ended), as **traces**, and as the
 **links** between what happened and what it caused.
 
-A journal is JSON lines, one file per day, written so an application stopped
-at any moment loses at most the last few records. Lines written by a newer
-build than the reader are skipped but reported, never silently mangled.
+The writer appends JSON lines to one file per UTC day. By default it schedules
+a flush within 200 ms and flushes on rotation and close. A machine crash can
+lose unflushed data. Monitor `writeErrors` and supply `onError` to handle
+write failures. The reader skips unknown entry kinds and reports them through
+`onUnknown` or the developer log. It can still read familiar entries from a
+newer build.
 
 - `JournalWriter(registry.journal, dir: directory)` writes the stream; close it
   when capture ends. `payloads: false` omits native values before serialization.

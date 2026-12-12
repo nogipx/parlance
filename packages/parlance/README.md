@@ -10,7 +10,7 @@ parlance draws the line once, as a language. Each part uses a common vocabulary 
 
 A word is addressed by its exact target and portable name:
 `module/work/notes.add` and `module/personal/notes.add` are independent operations.
-Both instances use the same vocabulary and implementation. One principal may own
+Both instances can use the same vocabulary with different implementations. One principal may own
 several vocabularies; one `(principal, vocabulary)` has one active owner.
 
 ```dart
@@ -27,7 +27,7 @@ Each `WordTarget` groups its words in `vocabularies` (`PublishedVocabulary.name`
 and `.words`). Search for a portable word with
 `participant.targets(word: HouseCommand.setLight.name)`.
 The generator exposes `HouseVocabulary.name`, `.words` and `.definition`; hosts
-grant `.definition`, while discovery takes names. There is no `houseWords` alias.
+grant `.definition`, while discovery takes names.
 Discovery reports permissions and availability for each published word; typed
 clients check their own contract, and the application selects its dependency.
 
@@ -36,7 +36,7 @@ subscriptions, events, streams, diagnostics and the journal use that same full
 address. `module` and `module/work` are separate targets; the existing `module`
 ACL selector still covers both. Remote participants use wire protocol 2 and
 require every current protocol feature. Other majors and incomplete peers are
-refused on join and rejoin. The unscoped client API and word aliases are removed.
+refused on join and rejoin.
 
 ## Runtime access
 
@@ -86,16 +86,16 @@ A vocabulary is made of **words**: a name and a type. There are seven kinds, lik
 | **clientStream** | input sequence → result | `documents.save` | send input, await completion |
 | **bidiStream** | input sequence ↔ output sequence | `documents.preview` | send and receive within one operation |
 
-A **query** is a command that only answers: a question by params that no state holds. It changes nothing, so it is safe to ask again, and the registry keeps nothing of it.
+A **query** computes an answer from its arguments. The registry rejects Parlance writes, fact publication and command calls from a query handler. Keep external effects such as database writes out of the handler too.
 
 | | command | query |
 | --- | --- | --- |
 | does | changes something: writes, says, calls | only answers |
-| asked again with its id | answers the first result, runs once | runs again |
-| call record (journal, `explain`) | kept | none: its answers take no memory |
+| asked again with its id | reuses a retained result for the same caller and arguments if access still permits it | runs again |
+| call record (journal, `explain`) | subject to retention limits | no command record |
 | who may, by default | must be said | as who may read |
 | to an agent | an action | safe to ask |
-| a write, a fact, a command from its handler | done | refused: the query fails, nothing changed |
+| a write, a fact, a command from its handler | done | refused by the registry |
 | in Dart | `ICommandWord`, `.call(params)` | `IQueryWord`, `.ask(params)` |
 
 A **keyed state** holds one value per ID under a stable word: `house.light`
@@ -153,7 +153,7 @@ Every word has an **owner**, the part that defined it. Nobody changes someone el
 Around the words:
 
 - **Who speaks.** Every write and call is made by a principal (`resident/ann`, `module/visit`, `guest/bob`), and every command says who may call it. A refusal says why: not permitted, unavailable now, denied by a guard.
-- **Why it is so.** Every change carries its cause: who acted and the call it answered. The same causes make the traces: with a log, every call is a span, the calls it led to its children, across the network too. `explain('house.light')` answers *"the house's devices wrote it, answering `house.set_light` that ann called"*.
+- **Why it is so.** Every change carries its cause: who acted and the call it answered. The same causes make the traces: with a log, every call is a span, the calls it led to its children, across the network too. For a keyed light on target `home`, use `host.registry.explain('home/house.light', key: 'kitchen')` with `HostRegistry` from `package:parlance/tools.dart`. The retained trail can show which call led to the write.
 - **Words are a public API.** Renaming a word breaks its callers. Use an explicit word version for a new contract; there are no old-name aliases.
 
 ## One way, small or large
@@ -161,7 +161,7 @@ Around the words:
 | Piece | Library | What it is |
 | --- | --- | --- |
 | words | `schema.dart` | A vocabulary written once as an abstract class (`@Vocabulary`); the generator makes its typed words, the base of its owner and its client. What an owner and a part that uses the words see. |
-| a host | `app.dart` | What `main` does: a `Host` makes the participants of the app's parts and serves them across connections; another process joins with `Host.join`. A small app is the same `Host` with `HostLimits.light`, keeping nothing past what is now. |
+| a host | `app.dart` | What `main` does: a `Host` makes the participants of the app's parts and serves them across connections; another process joins with `Host.join`. `HostLimits.light` disables retained ticks and recent facts while keeping command deduplication. |
 | a test | `testing.dart` | `TestHost`: a `Host` for a test, stand-ins for the modules it leaves out, what happened read back. |
 | tools | `tools.dart` | The registry underneath, for tools: a journal, an inspector, a host of guests in another language. Not frozen. |
 | agents | the package `parlance_mcp` and its binary `parlance-mcp` | Curated MCP tools, so an AI agent speaks the vocabulary too. |

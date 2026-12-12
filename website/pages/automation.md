@@ -1,6 +1,6 @@
 # Automate a pin
 
-Automatically pin the newest addition while leaving the user free to clear it. A Links rule reacts once per fact, so clearing the pin does not immediately bring it back.
+Automatically pin the newest addition while leaving the user free to clear it. This rule listens for `notes.added`. Clearing a pin changes board state without firing that trigger again.
 
 ## Limit the rule
 

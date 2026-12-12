@@ -28,9 +28,13 @@ follow(
 );
 ```
 
-On attachment, the first pull publishes the device’s existing value even if the device has never sent a notification. Calling `p.sync()` on the participant pulls again. Multiple notifications in one turn schedule a single refresh. Registering another `follow` after the initial sync runs its pull immediately.
+On attachment, the first pull publishes the device’s existing value even if the device has never sent a notification. In this test, `attach()` registers the lamp with participant `p`. Calling `p.sync()` pulls again. Multiple notifications in one turn schedule a single refresh. Registering another `follow` after the initial sync runs its pull immediately.
 
 ```dart
+attach();
+p.sync();
+expect(lamp.pulls, 2);
+
 device
   ..turn(5)
   ..turn(6);
@@ -105,7 +109,7 @@ A guard refusal occurs before the handler runs. If a device fails during the han
 | `by` | Read the principal behind the current call or heard fact. It is null outside that context. |
 | `expired` | Check cancellation or a deadline after an await. Pass the token as `cancel:` to nested calls. It is null outside a call. |
 | `now` | Read the participant’s clock once attached. A remote owner uses its local clock. |
-| `apart` | Start independent work that should have its own cause, such as a later timer. |
+| `apart` | Start independent work, such as a timer, outside the current call’s causal context. |
 | `batch` | Publish several synchronous writes together. If the callback throws, the staged Parlance writes are discarded. External effects remain. |
 | `once` | Give a fact a stable ID so the host can drop duplicate publications within its deduplication window. |
 
@@ -134,6 +138,6 @@ onDispose(() => order.add('gone'));
 1. **Construct.** Register callbacks. Reading `participant` directly before attachment throws.
 2. **Attach.** Parlance defines this owner’s words, then runs its queued `whenAttached` callbacks. Registering one after attachment invokes it immediately. Other owners may still be attaching.
 3. **Sync.** Once the group is attached, Parlance publishes staged initial state and runs the registered pulls. Use this stage when your model already contains data.
-4. **Withdraw.** Parlance releases registered handles in reverse order. Use `onDispose` to cancel timers or close resources the owner created. Cleanup callbacks are synchronous. Arrange any awaited shutdown in the surrounding session. Create a fresh owner instance to attach again.
+4. **Withdraw.** Parlance releases registered handles in reverse order. Use `onDispose` to cancel timers or release resources the owner created. Cleanup callbacks are synchronous. Arrange any awaited shutdown in the surrounding session. Create a fresh owner instance to attach again.
 
 Run `fvm dart test test/owners` from `packages/parlance` to exercise these examples. For a larger example, see [the notebook adapter](model.md) and [the pin board’s guards](owners.md).

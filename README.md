@@ -16,4 +16,5 @@ Start with the [Dart tutorial](website/pages/quickstart.md), [build Field Notes]
 | `apps/parlance_console` | Live host inspection and logs on macOS, plus journal playback on macOS and web. |
 | `examples/guests` | A host and two widlet guests: each guest a participant of the host's registry, one using the other's words and the host's, typed, through their words packages. |
 
-Run `fvm dart pub get` here, then `fvm dart test` in a package.
+Run `fvm flutter pub get` here, then `fvm dart test` in a Dart package or
+`fvm flutter test` in Field Notes or Parlance Console.

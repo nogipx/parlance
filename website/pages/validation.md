@@ -4,7 +4,7 @@ Parlance validates arguments, answers, state writes, facts and stream items agai
 
 ## Where the schema comes from
 
-Suppose a command accepts up to 200 units of text and its owner rejects blank notes. The author declares the length limit once in the [notes vocabulary](https://github.com/nogipx/parlance/blob/main/examples/guests/notes_words/lib/notes_words.dart).
+Suppose a command accepts up to 200 UTF-16 code units and its owner rejects blank notes. The author declares the length limit once in the [notes vocabulary](https://github.com/nogipx/parlance/blob/main/examples/guests/notes_words/lib/notes_words.dart).
 
 ```dart
 @CommandWord('add')
@@ -41,7 +41,7 @@ await notes.add(text: 'x' * 200);
 expect(session.model.snapshot.single.text.length, 200);
 ```
 
-The first input violates both rules. Its length fails before trimming. The second fits the schema, so the [non-blank guard](hooks.md) gets to decide. Only the third reaches the handler. The length uses Dart `String.length` in UTF-16 code units.
+The first input violates both rules. Its length fails before trimming. The second fits the schema, so the [non-blank guard](owners.md) gets to decide. Only the third reaches the handler. The length uses Dart `String.length` in UTF-16 code units.
 
 ## What else runs automatically
 

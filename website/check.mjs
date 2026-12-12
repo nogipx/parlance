@@ -25,6 +25,15 @@ for(const name of ['hooks','fieldnotes','model','owners','flutter','automation',
     assert((name==='hooks'?ownerCode:code).some(file=>file.includes(normalize(sample))),name+' excerpt changed: '+sample)
   }
 }
+for (const name of readdirSync('pages').filter(file=>file.endsWith('.md'))){
+  const chapter = readFileSync('pages/'+name,'utf8')
+  for (const [,path] of chapter.matchAll(/github\.com\/nogipx\/parlance\/(?:blob|tree)\/main\/([^#)]+)/g))
+    assert(existsSync('../'+path),name+' missing repository path: '+path)
+}
+const streamVocabulary = readFileSync('../packages/parlance/example/streams/words.dart','utf8')
+const streamGuide = readFileSync('pages/streams.md','utf8')
+const declaration = streamGuide.match(/```dart\n([\s\S]*?)```/)[1]
+assert(streamVocabulary.includes(declaration),'stream vocabulary changed')
 const browser = await chromium.launch({channel:'chrome'})
 try {
   const page = await browser.newPage()

@@ -36,7 +36,7 @@ final breaking = withFolder(optional: false);
 expect(schemaBreaks(before, breaking), [contains('params.fields.folder')]);
 ```
 
-An empty result covers the schema. Keep behavior tests too. Moving `notes.added` before the snapshot update could break auto-pin without changing a single field.
+An empty result covers the schema. Keep behavior tests too. An owner that stops emitting `notes.added` would break auto-pin without changing a single field.
 
 ## Compare releases in CI
 
@@ -49,4 +49,4 @@ fvm dart run bin/schema.dart released.json
 
 The [example tool](https://github.com/nogipx/parlance/blob/main/examples/field_notes/bin/schema.dart) exports both vocabularies. With one or more files it calls `breaksSince(releases, candidate)`, prints each affected file, word and path, and exits with status 1 on a break. Keep artifacts from every version still deployed. Comparing a candidate with its own export only tests the tool.
 
-For a local exercise, export today’s schema, lower the text limit in the **source** vocabulary to 100 and regenerate in `examples/guests/notes_words` with `fvm dart run build_runner build`. Compare again. An old caller could send 150 characters, so expect a break under `notes.add`. Restore the limit and regenerate after the experiment.
+To see how a shorter limit affects real calls, run the [compatibility test](mismatches.md). It serves a second definition of `notes.add` with a limit of 100.

@@ -4,7 +4,7 @@ Build a notebook and a pin board that can evolve independently. A Flutter screen
 
 ## Try it first
 
-[Open Field Notes](field-notes/index.html) on the running docs site. The app runs in your browser and keeps its notes in memory. Reload to start over.
+[Open Field Notes](../../examples/field_notes/). On the docs site this opens the app in your browser. On GitHub it opens the example project. Notes stay in memory until you reload.
 
 1. Add **River crossing**, then **Camp site**. The second note has a gold pin and the label **Latest**.
 2. Pin **River crossing**. The pin moves, but **Latest** stays on **Camp site**. The board remembers two different things.

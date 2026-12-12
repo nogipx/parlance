@@ -37,7 +37,7 @@ Expect `2` and `[first line, second line]`. The example store buffers input befo
 
 ## Finish both directions
 
-Closing the input of a bidirectional stream leaves the owner free to produce final output. Keep listening until the output closes. In the example the final preview line is `> done`.
+Closing the input of a bidirectional stream leaves the owner free to produce final output. Keep listening until the output closes. The complete example passes `prefix: '> '`, so its final preview line is `> done`. With the default empty prefix, the final line is `done`.
 
 Cancel a subscription when its consumer leaves. Treat `StreamFailure` as terminal. To resume an interrupted transfer, define a position or checkpoint in your own protocol. Stream elements have no automatic replay.
 

@@ -94,6 +94,6 @@ The same `version` parameter is available on state, query, fact and all three st
 
 ## Retire a version
 
-Deploy both versions first. Move callers, stored commands, Links rules and address-based grants to the new name. Inspect `registry.usesOf` for the old full address and check which client builds may reconnect. An idle host alone cannot establish that all old callers are gone.
+Deploy both versions first. Move callers, stored commands, Links rules and address-based grants to the new name. Check local callers at build time. For external callers, inspect `registry.usesOf` with the old full address while it is still published. Usage tracking is bounded and excludes in-process calls. Check which older clients may reconnect before withdrawing the word.
 
 Run the [example test](https://github.com/nogipx/parlance/blob/main/examples/field_notes/test/versions_test.dart) with `fvm flutter test test/versions_test.dart` from `examples/field_notes` to verify both deployment scenarios. [Compare release schemas](releases.md) to catch accidental removal of an older version.

@@ -41,13 +41,13 @@ expect(issue.breaks.single.path, 'params.fields.text.type.maxLength');
 expect(issue.breaks.single.certain, isFalse);
 ```
 
-In production, iterate over all entries. Read `registry.mismatches` for the current set and observe `registry.mismatchChanges` for updates. Correlate `by` with the participant, `word` with the affected word and `from` with the generated package version when available. A client reports its entire vocabulary, including words it might never call.
+In production, iterate over all entries. Read `registry.mismatches` for the current set and observe `registry.mismatchChanges` for updates. An event with an empty `breaks` list clears a previous report. Check status again because the word may have disappeared. Correlate `by` with the participant, `word` with the affected word and `from` with the generated package version when available. A client reports its entire vocabulary, including words it might never call.
 
 For each `WordBreak`, read `kind`, `path`, `was`, `now` and `certain`. Here the bound changed from 200 to 100. The path points into the **schema**. The [live parameter check](validation.md) applies that bound to the actual text on each call.
 
 ## Interpret certainty
 
-A required new argument missing from an old contract is a certain break. A narrower limit affects only some values. A possible break still deserves a rollout decision.
+A required new argument missing from an old contract is a certain break. A narrower parameter limit affects only some values. A possible break still deserves a rollout decision.
 
 ```dart
 await client.add(text: 'River');

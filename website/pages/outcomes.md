@@ -31,7 +31,7 @@ try {
 | --- | --- |
 | `CallDone` | The handler completed successfully. |
 | `CallRefused` | Admission failed. Inspect the reason before changing the request. |
-| `CallFailed` | The handler failed. Check for effects it may have produced. |
+| `CallFailed` | The operation failed. The handler may have thrown or returned an invalid answer. Check for effects before retrying. |
 | `CallTimedOut` | The caller stopped waiting. The work may finish later. |
 | `CallCancelled` | The caller cancelled. Check whether work already started. |
 | `CallLost` | The reply was lost. Execution is uncertain. |
@@ -42,4 +42,4 @@ For `Refusal.invalidParams`, [see how the registry validates parameters](validat
 
 Setting power to a chosen value is easier to reconcile than toggling it. Read the actual state once the participant is synchronized. For a non-repeatable operation, use a durable domain request ID and check the owner’s record.
 
-For tools accepting an explicit command ID, reuse the original ID, caller, address and arguments within the host’s deduplication window. A host restart or eviction ends that protection. Generated lamp methods expose cancellation but no retry ID. Calling the method again issues a new request.
+For tools accepting an explicit command ID, reuse the original ID, caller, address and arguments within the host’s deduplication window. Reusing a retained ID with different arguments or a different command can return `Refusal.idConflict`. Access is checked again. A host restart, expiry or eviction ends that protection. Queries run again on every request. The generated lamp command exposes cancellation but no retry ID. Calling the method again issues a new request.

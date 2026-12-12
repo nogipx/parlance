@@ -22,6 +22,8 @@ md.renderer.rules.link_open = (tokens,i,options,env,self) => {
   const token = tokens[i]
   const href = token.attrGet('href')
   if (/^[a-z]+[.]md$/.test(href)) token.attrSet('href',href.slice(0,-3)+'.html')
+  // The repository links to the runnable project. The site hosts its web build.
+  if (href==='../../examples/field_notes/') token.attrSet('href','field-notes/index.html')
   return self.renderToken(tokens,i,options)
 }
 md.renderer.rules.heading_open = (tokens,i,options,env) => {

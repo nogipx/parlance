@@ -4,10 +4,10 @@ Build a lamp with a single switch. You’ll define its vocabulary, implement the
 
 ## Create a Dart project
 
-Use a Dart SDK compatible with your generator and build_runner. These commands start from an empty console application.
+Start with a Dart console project. The example was tested with Dart 3.14, Parlance 0.4.2 and parlance_generator 0.4.0.
 
 ```bash
-dart create -t console-simple lamp_demo
+dart create -t console lamp_demo
 cd lamp_demo
 dart pub add 'parlance:^0.4.2'
 dart pub add --dev 'parlance_generator:^0.4.0' build_runner

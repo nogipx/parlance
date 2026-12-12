@@ -17,7 +17,7 @@ final visitor = ILampClient(participant: bob, target: kitchen);
 print(visitor.status(LampCommand.setPower));
 ```
 
-Expect `WordNotPermitted` for Bob. Use `host.clearAccess(address: power)` to restore the annotation. A supplied selector map replaces that field entirely. Omitted fields inherit the declaration. Use `readers` for state, facts and server streams.
+Bob’s status is a `WordNotPermitted` object. The example prints `notPermitted`. Use `host.clearAccess(address: power)` to restore the annotation. A supplied selector map replaces that field entirely. Use `readers` for states, facts and server streams. Use `callers` for commands, queries, client streams and bidirectional streams. An override with the wrong field for a published word throws `ArgumentError`.
 
 ## Limit one participant
 
@@ -33,7 +33,7 @@ final reader = ILampClient(participant: display, target: kitchen);
 print(reader.status(LampCommand.setPower));
 ```
 
-The role and exact address must match, and the publisher must allow access too. An empty map denies all foreign words. Clearing the policy restores publisher rules. The policy survives reconnects. Revocation ends affected streams, while a handler already running may finish.
+The role and exact address must match, and the publisher must allow access too. An empty map denies all foreign words. Clearing the policy restores publisher rules. The policy survives reconnects to the same host until you clear it or dispose of the host. Revocation ends affected streams, while a handler already running may finish.
 
 ## Reserve an identity
 
@@ -49,7 +49,7 @@ final host = Host(
 host.registerParticipant(manager, registrationAuthority: authority);
 ```
 
-Ordinary registration of that principal now throws `StateError`. For remote registration use `host.serveParticipant` with the same object. The host chooses the principal after authenticating the connection. Keep the authority inside the host process.
+Ordinary registration of that principal now throws `StateError`. For remote registration use `host.serveParticipant` with the same object. Authenticate the connection in your application before assigning the remote principal. The authority object controls registration inside the host. Keep the authority inside the host process.
 
 ## Diagnose unexpected calls
 
