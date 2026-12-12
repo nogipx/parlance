@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <title>Parlance</title>
+  <g fill="#2455DE">
+    <path id="half" d="M45 4Q2 4 2 47V57.792L22.425 46V96L45 82.966Z"/>
+    <use href="#half" transform="rotate(180 50 50)"/>
+  </g>
+</svg>
