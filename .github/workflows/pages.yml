@@ -3,6 +3,12 @@ name: Documentation
 on:
   push:
     branches: [main]
+    paths:
+      - 'website/pages/**'
+      - 'website/assets/**'
+      - 'website/build.mjs'
+      - 'website/package.json'
+      - 'website/package-lock.json'
   workflow_dispatch:
 
 permissions:
