@@ -12,7 +12,7 @@ Read `lamp.status(LampCommand.setPower)` or subscribe to `lamp.statusChanges(Lam
 | `WordMissing` | Verify the target and that its owner is attached. |
 | `WordNotPermitted` | Check the publisher’s policy and the caller’s grants. |
 | `WordUnavailable` | Show the reason and wait for an availability change. |
-| `WordMismatch` | Compare the generated contract with the published word. |
+| `WordMismatch` | [Compare the generated contract with the published word](mismatches.md). |
 
 ## After a call
 
@@ -35,6 +35,8 @@ try {
 | `CallTimedOut` | The caller stopped waiting. The work may finish later. |
 | `CallCancelled` | The caller cancelled. Check whether work already started. |
 | `CallLost` | The reply was lost. Execution is uncertain. |
+
+For `Refusal.invalidParams`, [see how the registry validates parameters](validation.md).
 
 ## Decide whether to retry
 

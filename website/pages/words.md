@@ -26,4 +26,6 @@ Use a command when one owner must accept or refuse a request. Publish a fact whe
 
 The Dart method `setPower` maps to the explicit name `lamp.set_power`. Renaming a Dart member can affect source users even when the portable name stays stable. Changing the portable name affects deployed clients. Publish a distinct word for an incompatible change and migrate consumers before withdrawing the old one.
 
+[Serve two versions of a word](versioning.md), [compare released schemas](releases.md) before publishing and [check deployed clients](mismatches.md) during rollout.
+
 See the [generated vocabulary guide](https://pub.dev/packages/parlance_generator) for annotations and the [schema library](https://pub.dev/documentation/parlance/latest/schema/) for types.

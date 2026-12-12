@@ -1,6 +1,29 @@
 const $ = selector => document.querySelector(selector)
+const theme = $('#theme')
+const root = document.documentElement
+function labelTheme(){
+  const target = root.dataset.theme === 'dark' ? 'light' : 'dark'
+  theme.title = 'Switch to '+target+' theme'
+  theme.setAttribute('aria-label',theme.title)
+}
+labelTheme()
+theme.onclick = () => {
+  root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark'
+  labelTheme()
+  try { localStorage.setItem('parlance.docs.theme',root.dataset.theme) } catch {}
+}
 const menu = $('#menu')
-menu.onclick = () => menu.setAttribute('aria-expanded', $('#nav').classList.toggle('open'))
+function revealChapter(){
+  const nav = $('#nav')
+  const active = nav.querySelector('[aria-current]')
+  if(active && active.offsetTop+active.offsetHeight>nav.clientHeight)
+    nav.scrollTop = active.offsetTop-nav.clientHeight/2
+}
+revealChapter()
+menu.onclick = () => {
+  menu.setAttribute('aria-expanded', $('#nav').classList.toggle('open'))
+  revealChapter()
+}
 const dialog = $('dialog')
 const input = $('input')
 const results = $('#results')

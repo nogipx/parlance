@@ -38,4 +38,4 @@ In an access rule, `room` can match every room. In routing, `room` addresses onl
 
 ## End a lifetime
 
-Keep an owner attached for as long as its state should exist. Disposing its participant withdraws its words. Persist important domain values in the owner’s model and publish them again when a new owner starts. Call `await host.dispose()` at application shutdown.
+Use [owner hooks](hooks.md) to start subscriptions on attachment and release resources on withdrawal. Keep an owner attached for as long as its state should exist. Disposing its participant withdraws its words. Persist important domain values in the owner’s model and publish them again when a new owner starts. Call `await host.dispose()` at application shutdown.

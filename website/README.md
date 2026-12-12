@@ -3,6 +3,8 @@
 Use FVM, Node.js 22 or newer and npm. Run `fvm dart pub get` at the repository root first. From this directory run `npm ci`, then
 `npm start` (requires Python 3). Open http://127.0.0.1:4173/.
 Alternatively run `npm run build` and open `dist/index.html` directly.
+The Field Notes Flutter app needs HTTP. The site build compiles it from
+[the workspace example](../examples/field_notes) for the `field-notes/` subdirectory.
 The static output includes its fonts, licenses, syntax highlighting and search.
 It can be served under a subpath without rewriting URLs.
 

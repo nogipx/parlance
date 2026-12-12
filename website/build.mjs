@@ -1,4 +1,4 @@
-import {readFileSync as read, writeFileSync as write, copyFileSync as copy, mkdirSync} from 'node:fs'
+import {readFileSync as read, writeFileSync as write, copyFileSync as copy, mkdirSync,cpSync} from 'node:fs'
 import {execFileSync} from 'node:child_process'
 import MarkdownIt from 'markdown-it'
 import hljs from 'highlight.js/lib/core'
@@ -7,8 +7,10 @@ import bash from 'highlight.js/lib/languages/bash'
 
 const groups = {
   'Get started': ['index','playground','quickstart','concepts'],
-  'Guides': ['state','access','remote','streams','testing','diagnostics'],
-  'Reference': ['words','outcomes','packages']
+  'Word contracts': ['words','validation','versioning','mismatches','releases'],
+  'Guides': ['state','hooks','access','remote','streams','testing','diagnostics'],
+  'Build Field Notes': ['fieldnotes','model','owners','flutter','automation','tracing'],
+  'Reference': ['outcomes','packages']
 }
 const source = path => read(path,'utf8')
 const version = source('../packages/parlance/pubspec.yaml').match(/^version: (.+)/m)[1]
@@ -45,6 +47,12 @@ const lamp = '../packages/parlance/example/lamp/'
 execFileSync('fvm',['dart','compile','js','-O2','--no-source-maps',
   lamp+'playground.dart','-o','build/playground.js'],{stdio:'inherit'})
 copy('build/playground.js','dist/playground.js')
+const example = '../examples/field_notes'
+execFileSync('fvm',['flutter','build','web','--no-pub','--no-web-resources-cdn','--no-wasm-dry-run'],
+  {cwd:example,stdio:'inherit'})
+cpSync(example+'/build/web','dist/field-notes',{recursive:true})
+const app = 'dist/field-notes/index.html'
+write(app,source(app).replace('<base href="/">','<base href="./">'))
 // Combine both vector originals into one portable logo with no external fonts.
 const artwork = file => source(file)
   .replace(/^[\s\S]*?<\/title>/,'').replace(/<\/svg>\s*$/,'')
@@ -65,8 +73,13 @@ for(const [i,page] of pages.entries()){
   const nav = Object.keys(groups).map(g=>`<h3>${g}</h3>`+pages.filter(p=>p.group===g).map(p=>`<a href="${p.id}.html" ${p.id===id?'aria-current="page"':''}>${p.title}</a>`).join('')).join('')
   const step = (p,label)=>p?`<a rel="${label==="Next"?"next":"prev"}" href="${p.id}.html"><small>${label}</small>${p.title}</a>`:''
   write('dist/'+id+'.html',`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title} · Parlance</title><meta name="description" content="${md.utils.escapeHtml(summary)}">
+<script>
+try {
+  if (localStorage.getItem('parlance.docs.theme') === 'light') document.documentElement.dataset.theme = 'light'
+} catch {}
+</script>
 <link rel="icon" href="mark.svg?v=02a"><link rel="stylesheet" href="style.css">
 <script defer src="search.js"></script><script defer src="app.js"></script>
 ${body.includes('id="demo"')?'<script defer src="playground.js"></script>':''}</head>
@@ -77,6 +90,11 @@ ${body.includes('id="demo"')?'<script defer src="playground.js"></script>':''}</
 <a class="version" href="${repo}/blob/main/packages/parlance/CHANGELOG.md">v${version}</a>
 <button id="find"><svg viewBox="0 0 24 24" width="19" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg> Search docs <kbd>/</kbd></button>
 <a class="ext" href="playground.html">Playground</a><a class="ext" href="https://pub.dev/packages/parlance">pub.dev ↗</a><a class="ext" href="${repo}">GitHub ↗</a>
+<button id="theme" aria-label="Switch to light theme">
+<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+<g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
+<path class="moon" d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/>
+</svg></button>
 </div></header>
 <div class="layout"><nav id="nav" aria-label="Documentation">${nav}<a class="mobile" href="${repo}">GitHub ↗</a></nav>
 <main id="main"><div class="crumb">${group} <span>/</span> ${title}</div><article>${body}</article>

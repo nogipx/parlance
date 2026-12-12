@@ -8,9 +8,27 @@ for (const name of ['lamp.dart','main.dart']){
   const code = readFileSync('../packages/parlance/example/lamp/'+name,'utf8')
   assert(tutorial.includes(code.replace("import 'lamp.dart'", "import 'package:lamp_demo/lamp.dart'")),name)
 }
+// Each tutorial excerpt must occur in a runnable source or test.
+const example = '../examples/field_notes/'
+const normalize = s => s.trim().split('\n').map(line=>line.trim()).join('\n')
+const sources = ['lib','bin','test'].flatMap(dir=>readdirSync(example+dir)
+  .filter(name=>name.endsWith('.dart')&&!name.endsWith('.g.dart'))
+  .map(name=>example+dir+'/'+name))
+sources.push('../examples/guests/notes_words/lib/notes_words.dart')
+const ownerTests = '../packages/parlance/test/owners/'
+const ownerCode = readdirSync(ownerTests).filter(name=>name.endsWith('_test.dart'))
+  .map(name=>normalize(readFileSync(ownerTests+name,'utf8')))
+const code = sources.map(path=>normalize(readFileSync(path,'utf8')))
+for(const name of ['hooks','fieldnotes','model','owners','flutter','automation','tracing','validation','versioning','mismatches','releases']){
+  const chapter = readFileSync('pages/'+name+'.md','utf8')
+  for(const [,sample] of chapter.matchAll(/```dart\n([\s\S]*?)```/g)){
+    assert((name==='hooks'?ownerCode:code).some(file=>file.includes(normalize(sample))),name+' excerpt changed: '+sample)
+  }
+}
 const browser = await chromium.launch({channel:'chrome'})
 try {
   const page = await browser.newPage()
+  const theme = () => page.evaluate(()=>getComputedStyle(document.documentElement).colorScheme)
   const errors = []
   page.on('pageerror', e => errors.push(e.message))
   const files = readdirSync('dist').filter(name=>name.endsWith('.html'))
@@ -19,6 +37,17 @@ try {
     for (const name of files){
       await page.goto(pathToFileURL('dist/'+name).href)
       await page.evaluate(()=>document.fonts.ready)
+      assert.equal(await theme(),'dark',name)
+      await page.click('#theme')
+      assert.equal(await theme(),'light',name)
+      if(name==='quickstart.html'){
+        await page.reload()
+        assert.equal(await theme(),'light','remember theme on reload')
+      }
+      await page.click('#theme')
+      assert.equal(await theme(),'dark',name)
+      if(name==='quickstart.html' && process.env.PREVIEW)
+        await page.screenshot({path:process.env.PREVIEW+'guide'+width+'.png'})
       assert(await page.locator('.brand img').evaluate(img=>img.complete && img.naturalWidth>0),'logo failed to load')
       const broken = await page.evaluate(()=>[...document.links].map(a=>a.getAttribute('href')).filter(h=>h.startsWith('#')&&!document.getElementById(h.slice(1))))
       assert.deepEqual(broken,[],name)
@@ -69,6 +98,8 @@ try {
         if(width<800){await page.click('#menu'); await page.click('nav a[href="state.html"]'); await page.waitForURL('**/state.html'); await page.click('#find')}
         else await page.keyboard.press('/')
         await page.fill('input','WordMismatch')
+        assert(await page.locator('#results a[href="mismatches.html"]').count())
+        await page.fill('input','CallTimedOut')
         await page.keyboard.press('Enter')
         await page.waitForURL('**/outcomes.html')
       }

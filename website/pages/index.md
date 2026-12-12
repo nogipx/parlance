@@ -18,9 +18,16 @@ Use it when several modules share state, when different users have different rig
 
 For a private helper with one caller, a Dart method is usually enough. A vocabulary earns its place when the boundary needs an owner, a policy or an independent lifecycle.
 
+## Word contracts
+
+Choose a [word type](words.md) and declare its schema. Parlance [validates values automatically](validation.md) and [detects incompatible clients](mismatches.md). When a change would break existing callers, [serve both versions](versioning.md) and [compare schemas before release](releases.md).
+
+## Build Field Notes
+
+[Run the Flutter app](fieldnotes.md) and follow a note from a BLoC to a second module that pins it automatically. Trace the call from the editor through the rule to the pin board.
+
 ## Find your path
 
-- **Building a module?** Start with [your first command](quickstart.md), then [watch a state](state.md).
+- **Building a module?** Start with [your first command](quickstart.md), then [watch a state](state.md) and [connect owner hooks](hooks.md).
 - **Hosting plugins?** [Limit a participant’s access](access.md) before you [connect it over RPC](remote.md).
 - **Investigating a failure?** Check [call outcomes](outcomes.md) and [trace the write](diagnostics.md).
-- **Designing a contract?** Compare the [seven kinds of words](words.md).

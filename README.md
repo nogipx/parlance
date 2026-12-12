@@ -4,7 +4,7 @@ A language the parts of an app speak to each other in: states, commands,
 queries, facts and data streams, who may say what, why each thing happened, and a journal
 of it all.
 
-Start with the [Dart tutorial](website/pages/quickstart.md) or [run the documentation site](website/README.md).
+Start with the [Dart tutorial](website/pages/quickstart.md), [build Field Notes](website/pages/fieldnotes.md) or [run the documentation site](website/README.md).
 
 | Package | What it is |
 |---|---|
