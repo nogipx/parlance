@@ -51,7 +51,7 @@ jobs:
 
   # parlance_console is a Flutter app: its tests need `flutter test` (dart:ui).
   viewer:
-    name: "parlance_console (Flutter)"
+    name: "Console and Field Notes (Flutter)"
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: lint
@@ -62,6 +62,9 @@ jobs:
         run: fvm dart pub get
       - name: Run parlance_console tests
         run: melos run test:viewer
+      - name: Test Field Notes tutorial
+        working-directory: examples/field_notes
+        run: fvm flutter test
 
   # Validate that the publishable packages stay publishable. Catches
   # path-dep / resolution / versioning regressions early; also enforces the

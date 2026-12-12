@@ -12,6 +12,7 @@ workspace:
   - packages/parlance_journal
   - packages/parlance_mcp
   - apps/parlance_console
+  - examples/field_notes
   - examples/guests/host_words
   - examples/guests/notes_words
   - examples/guests/notes_guest
@@ -56,15 +57,14 @@ melos:
 
     test:
       description: Run dart tests across packages that have a test/ dir.
-      # parlance_console is a Flutter app: its test needs `flutter test`
-      # (dart:ui), so it is excluded here and has test:viewer.
+      # Flutter apps run their widget tests separately in CI.
       run: fvm dart test
       exec:
         concurrency: 4
         failFast: false
       packageFilters:
         dirExists: test
-        ignore: [parlance_console]
+        ignore: [parlance_console, field_notes]
 
     test:viewer:
       description: Run the parlance_console Flutter tests (outside `dart test`).
