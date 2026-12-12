@@ -54,6 +54,7 @@ spikes/
 
 # Editor transcripts
 .nimbalyst/
+/.claude/loop/
 
 # Working documents: the design notes and ledgers, kept local for now
 docs/
