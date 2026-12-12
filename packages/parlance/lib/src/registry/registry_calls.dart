@@ -156,27 +156,47 @@ final class PendingCall {
   Principal get by => cause.by;
 }
 
-final class _Guard {
-  _Guard(this.id, this.check) : ask = null, timeout = null, judges = null;
-  _Guard.asked(this.id, this.ask, this.timeout, this.judges) : check = null;
+sealed class _Guard {
+  const _Guard(this.id);
   final String id;
-  final GuardCheck? check;
+}
 
-  /// A guard another judges, across a connection.
-  final Future<String?> Function(PendingCall call)? ask;
-  final Duration? timeout;
+final class _LocalGuard extends _Guard {
+  const _LocalGuard(super.id, this.check);
+  final GuardCheck check;
+}
 
-  /// Whether it judges calls of a command, known at once: one it does not
-  /// is not asked, so the call waits for nothing.
+final class _AskedGuard extends _Guard {
+  const _AskedGuard(super.id, this.ask, this.timeout, this.judges);
+  final Future<String?> Function(PendingCall call) ask;
+  final Duration timeout;
+
+  // Skip irrelevant guards without suspending the call.
   final bool Function(String command)? judges;
 }
 
 /// A call id seen within the dedup window, and the call it was given for.
-final class _Seen {
-  _Seen(this.at, this.command, this.params, this.by, this.result);
+final class _SeenCall {
+  _SeenCall(this.at, this.command, this.params, this.by, this.result);
   final DateTime at;
   final String command;
   final Kept params;
   final Principal by;
   Future<CallResult<Object?>> result;
+
+  bool matches(String command, Principal by, Kept params) =>
+      this.command == command &&
+      this.by == by &&
+      jsonEquals(this.params.json, params.json);
+
+  // A retry can stop waiting independently of the original handler.
+  Future<CallResult<Object?>> wait(
+    Duration? deadline,
+    CancellationToken? cancel,
+  ) {
+    final answer = deadline == null
+        ? result
+        : result.timeout(deadline, onTimeout: () => const CallTimedOut());
+    return untilCancelled(answer, cancel, () => const CallCancelled());
+  }
 }

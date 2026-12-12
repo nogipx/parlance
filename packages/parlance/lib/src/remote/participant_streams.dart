@@ -150,32 +150,21 @@ extension on RemoteParticipant {
             ? null
             : exchangeRequests(
                 header,
-                boundedStream<Object?>(
-                  () => input.map((v) {
+                lease.bindInput(
+                  () => input.map((value) {
                     try {
                       return inputShape == null
-                          ? freezeJson(v)
-                          : inputShape.toJson(v);
-                    } on Object catch (e) {
+                          ? freezeJson(value)
+                          : inputShape.toJson(value);
+                    } on Object catch (error) {
                       throw StreamFailure(
                         StreamFailureCode.invalidArgument,
-                        '$e',
+                        '$error',
                       );
                     }
                   }),
-                  pauseSource: true,
                   limits: _dataLimits,
                   weigh: jsonWeight,
-                  cancel: lease.token,
-                  onClosed: (_, _, error) {
-                    if (error != null) {
-                      lease.end(
-                        error is StreamFailure
-                            ? error
-                            : StreamFailure(StreamFailureCode.failed, '$error'),
-                      );
-                    }
-                  },
                 ),
               );
         return decodeDataStream(switch (kind) {
@@ -288,21 +277,10 @@ extension on RemoteParticipant {
           traceparent: request['traceparent'] as String?,
           input: input == null
               ? null
-              : boundedStream<Object?>(
+              : lease.bindInput(
                   () => input,
-                  pauseSource: true,
                   limits: _dataLimits,
                   weigh: jsonWeight,
-                  cancel: lease.token,
-                  onClosed: (_, _, error) {
-                    if (error != null) {
-                      lease.end(
-                        error is StreamFailure
-                            ? error
-                            : StreamFailure(StreamFailureCode.failed, '$error'),
-                      );
-                    }
-                  },
                 ),
         );
         return contextualStream(found.handler, call);

@@ -2,13 +2,12 @@
 // Documented surface lives in schema.dart and app.dart.
 // ignore_for_file: public_member_api_docs
 import 'dart:async';
-import '../registry/access.dart' show AccessOperation;
-import 'state_events.dart';
+
 import 'package:clock/clock.dart' show Clock;
 
+import '../registry/access.dart' show AccessOperation;
 import '../registry/address.dart';
 import '../registry/cause.dart';
-import 'serving.dart';
 import '../registry/compat.dart';
 import '../registry/descriptors.dart';
 import '../registry/ids.dart';
@@ -16,12 +15,14 @@ import '../registry/json.dart' show jsonEquals;
 import '../registry/messages.dart';
 import '../registry/registry.dart';
 import '../registry/shapes.dart';
-import '../registry/words.dart';
 import '../registry/streams.dart';
+import '../registry/words.dart';
 import '../view/view.dart';
-import 'owner.dart';
 import 'cleanup.dart';
+import 'owner.dart';
 import 'participant.dart';
+import 'serving.dart';
+import 'state_events.dart';
 
 /// Participants of a registry in this process (SPEC §22.1).
 extension Participants on Registry {

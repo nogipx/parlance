@@ -1,6 +1,15 @@
 import 'dart:async';
+
 import 'cause.dart';
 import 'descriptors.dart';
+
+/// Policy declared by the word, before host overrides.
+Callers? declaredPolicy(Descriptor descriptor) => switch (descriptor) {
+  CallableDescriptor() => descriptor.callers,
+  StateDescriptor() => descriptor.readers,
+  FactDescriptor() => descriptor.readers,
+  DataStreamDescriptor() => descriptor.readers,
+};
 
 /// Default or host-overridden access to published words.
 /// Null fields inherit the word's declared policy. Each non-null selector map

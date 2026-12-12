@@ -174,10 +174,11 @@ final class MirrorView implements IRegistryView {
           if (!now || !allowed) after = mirror.seq;
           allowed = now;
         });
-        sub = mirror.ticks.listen((t) {
-          final name = fact;
-          for (final f in t.facts) {
-            if (f.fact == name) out.add((mirror.accessRevision(fact), f));
+        sub = mirror.ticks.listen((tick) {
+          for (final event in tick.facts) {
+            if (event.fact == fact) {
+              out.add((mirror.accessRevision(fact), event));
+            }
           }
         });
       },

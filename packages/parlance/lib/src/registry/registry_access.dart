@@ -56,34 +56,19 @@ extension on Registry {
     return reader;
   }
 
-  Descriptor? _declared(String word) {
-    final n = word;
-    return _states[n]?.descriptor ??
-        _commands[n]?.descriptor ??
-        _facts[n]?.descriptor ??
-        _streams[n]?.descriptor;
-  }
+  Descriptor? _declared(String word) =>
+      _states[word]?.descriptor ??
+      _commands[word]?.descriptor ??
+      _facts[word]?.descriptor ??
+      _streams[word]?.descriptor;
 
   bool _invoked(Descriptor d) =>
       d is CallableDescriptor || (d is DataStreamDescriptor && d.input != null);
 
-  Callers? _policy(Descriptor d) {
-    final override = _wordAccess[d.name];
-    if (_invoked(d)) {
-      return override?.callers ??
-          switch (d) {
-            CallableDescriptor() => d.callers,
-            DataStreamDescriptor() => d.readers,
-            _ => null,
-          };
-    }
-    return override?.readers ??
-        switch (d) {
-          StateDescriptor() => d.readers,
-          FactDescriptor() => d.readers,
-          DataStreamDescriptor() => d.readers,
-          _ => null,
-        };
+  Callers? _policy(Descriptor descriptor) {
+    final override = _wordAccess[descriptor.name];
+    final policy = _invoked(descriptor) ? override?.callers : override?.readers;
+    return policy ?? declaredPolicy(descriptor);
   }
 
   bool _ownPublication(Principal who, String word) {
@@ -130,7 +115,9 @@ extension on Registry {
   }
 
   void _trimPolicyHistory() {
-    final oldestCursor = _retained.isEmpty ? seq : _retained.first.from - 1;
+    final oldestCursor = _retained.isEmpty
+        ? seq
+        : _retained.first.tick.from - 1;
     while (_policyHistory.isNotEmpty &&
         (_policyHistory.first.seq < oldestCursor ||
             _policyHistory.length > limits.retainTicks ||
@@ -161,11 +148,11 @@ extension on Registry {
   D _effective<D extends Descriptor>(D d, {Principal? by}) {
     final denied = by != null && !_participantAllows(by, d.name, d.role);
     if (!denied && !_wordAccess.containsKey(d.name)) return d;
-    final field = d is QueryDescriptor
-        ? 'askers'
-        : _invoked(d)
-        ? 'callers'
-        : 'readers';
+    final field = switch (d) {
+      QueryDescriptor() => 'askers',
+      _ when _invoked(d) => 'callers',
+      _ => 'readers',
+    };
     final json = {...d.toJson()};
     final policy = denied ? const Callers({}) : _policy(d);
     if (policy == null) {

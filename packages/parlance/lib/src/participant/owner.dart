@@ -7,10 +7,10 @@ import '../registry/cause.dart' show Principal;
 import '../registry/registry.dart';
 import '../registry/words.dart'
     show ICommandWord, IFactOf, RawFact, WordSet, undoingOnThrow;
-import 'serving.dart';
-import 'serving.dart' as serving_ show apart, once;
 import 'cleanup.dart';
 import 'participant.dart';
+import 'serving.dart';
+import 'serving.dart' as serving_ show apart, once;
 
 /// Handles to withdraw together: what an owner put in a registry.
 final class _Handles implements IHandle {

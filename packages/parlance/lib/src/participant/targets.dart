@@ -111,35 +111,27 @@ extension TargetDiscovery on IParticipant {
         ...entry.toJson(),
         'name': address.word,
       });
-      final access = switch (entry) {
-        CallableDescriptor() => entry.callers,
-        StateDescriptor() => entry.readers,
-        FactDescriptor() => entry.readers,
-        DataStreamDescriptor() => entry.readers,
-      };
+      final access = declaredPolicy(entry);
       final status = access?.allows(who) == false
           ? const WordNotPermitted()
           : switch (unavailable[entry.name]) {
               final String why => WordUnavailable(why),
               _ => const WordReady(),
             };
-      ((byTarget[address.target] ??= {})[name] ??= []).add(
-        PublishedWord(address, portable, status),
-      );
+      final vocabularies = byTarget[address.target] ??= {};
+      final words = vocabularies[name] ??= [];
+      words.add(PublishedWord(address, portable, status));
     }
     final result = <WordTarget>[];
-    for (final e in byTarget.entries) {
-      final names = e.value.keys.toList()..sort();
-      result.add(
-        WordTarget(e.key, [
-          for (final name in names)
-            PublishedVocabulary(
-              name,
-              e.value[name]!
-                ..sort((a, b) => a.address.word.compareTo(b.address.word)),
-            ),
-        ]),
-      );
+    for (final target in byTarget.entries) {
+      final vocabularies = <PublishedVocabulary>[];
+      for (final entry in target.value.entries) {
+        final words = entry.value
+          ..sort((a, b) => a.address.word.compareTo(b.address.word));
+        vocabularies.add(PublishedVocabulary(entry.key, words));
+      }
+      vocabularies.sort((a, b) => a.name.compareTo(b.name));
+      result.add(WordTarget(target.key, vocabularies));
     }
     result.sort((a, b) => a.principal.selector.compareTo(b.principal.selector));
     return List.unmodifiable(result);
@@ -153,56 +145,60 @@ extension TargetDiscovery on IParticipant {
     StreamSubscription<void>? catalog, connection;
     var wasSynced = raw.synced;
     final statuses = <String, StreamSubscription<WordStatus>>{};
-    List<WordTarget>? last;
-    bool dirty = false, running = false, stopped = false;
-    void refresh() {
+    List<Map<String, Object?>>? lastSnapshot;
+    var dirty = false;
+    var running = false;
+    var stopped = false;
+
+    void publish(List<WordTarget> targets) {
+      final snapshot = [for (final target in targets) target.toJson()];
+      if (jsonEquals(lastSnapshot, snapshot)) return;
+      lastSnapshot = snapshot;
+      out.add(targets);
+    }
+
+    // A catalog update may arrive while describe or cancellation is pending.
+    // Coalesce those updates into one more pass without overlapping reads.
+    Future<void> refresh() async {
       dirty = true;
       if (running || stopped) return;
       running = true;
-      unawaited(() async {
-        try {
-          while (dirty && !stopped) {
-            dirty = false;
-            final next = await targets(vocabulary: vocabulary, word: word);
+      try {
+        while (dirty && !stopped) {
+          dirty = false;
+          final next = await targets(vocabulary: vocabulary, word: word);
+          if (stopped) return;
+          final names = {
+            for (final target in next)
+              for (final vocabulary in target.vocabularies)
+                for (final word in vocabulary.words) word.address.toString(),
+          };
+          for (final name in statuses.keys.toList()) {
+            if (names.contains(name)) continue;
+            await statuses.remove(name)?.cancel();
             if (stopped) return;
-            final names = {
-              for (final p in next)
-                for (final v in p.vocabularies)
-                  for (final w in v.words) w.address.toString(),
-            };
-            for (final name in statuses.keys.toList()) {
-              if (!names.contains(name)) await statuses.remove(name)!.cancel();
-            }
-            if (stopped) return;
-            for (final name in names) {
-              statuses.putIfAbsent(
-                name,
-                () => raw
-                    .statusChanges(name)
-                    .listen((_) => refresh(), onError: out.addError),
-              );
-            }
-            if (last == null ||
-                !jsonEquals(
-                  [for (final p in last!) p.toJson()],
-                  [for (final p in next) p.toJson()],
-                )) {
-              last = next;
-              out.add(next);
-            }
           }
-        } on Object catch (e, st) {
-          if (!stopped) out.addError(e, st);
-        } finally {
-          running = false;
+          for (final name in names) {
+            statuses.putIfAbsent(
+              name,
+              () => raw
+                  .statusChanges(name)
+                  .listen((_) => unawaited(refresh()), onError: out.addError),
+            );
+          }
+          publish(next);
         }
-      }());
+      } on Object catch (error, stack) {
+        if (!stopped) out.addError(error, stack);
+      } finally {
+        running = false;
+      }
     }
 
     out = StreamController(
       onListen: () {
         catalog = raw.catalogChanges.listen(
-          (_) => refresh(),
+          (_) => unawaited(refresh()),
           onError: out.addError,
           onDone: () {
             stopped = true;
@@ -213,9 +209,9 @@ extension TargetDiscovery on IParticipant {
           final synced = raw.synced;
           if (synced == wasSynced) return;
           wasSynced = synced;
-          refresh();
+          unawaited(refresh());
         }, onError: out.addError);
-        refresh();
+        unawaited(refresh());
       },
       onCancel: () async {
         stopped = true;

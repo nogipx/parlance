@@ -5,7 +5,7 @@ part of 'session.dart';
 /// It applies backpressure, so a slow client pauses it: what waits is held,
 /// and ticks held past the session's `SessionLimits.backlog` are dropped.
 final class _Feed {
-  _Feed(this._s, WireFeedRequest request)
+  _Feed(this._session, WireFeedRequest request)
     : _last = request.since,
       _sent = request.since,
       _sentEpoch = request.epoch {
@@ -16,7 +16,7 @@ final class _Feed {
     );
   }
 
-  final RemoteSession _s;
+  final RemoteSession _session;
   late final StreamController<WireFeedItem> out;
   StreamSubscription<FeedItem>? _items;
   StreamSubscription<CatalogChange>? _catalog;
@@ -53,11 +53,11 @@ final class _Feed {
   /// a snapshot, which has every state it carries.
   bool _valuesDropped = false;
 
-  Registry get _registry => _s.registry;
+  Registry get _registry => _session.registry;
 
   void _listen() {
     listened = true;
-    _grants = _registry.readGrantsFor(_s.principal).listen((grant) {
+    _grants = _registry.readGrantsFor(_session.principal).listen((grant) {
       if (!_behind && grant.$2 > (_seen ?? -1)) _after[grant.$1] = grant.$2;
     });
     _describe();
@@ -72,26 +72,27 @@ final class _Feed {
     // Access may have changed while a paused feed held this item.
     switch (item.kind) {
       case 'catalog':
-        return WireFeedItem('catalog', _s._description());
+        return WireFeedItem('catalog', _session._description());
       case 'snapshot' || 'values':
         final states = json['states'] as Map? ?? const {};
         json['states'] = {
           for (final e in states.entries)
-            if (_s._carries(e.key as String)) e.key as String: e.value,
+            if (_session._carries(e.key as String)) e.key as String: e.value,
         };
         if (json.containsKey('keep')) {
-          json['keep'] = (_s._stateFilter ?? _s._stateNames().toSet())
-              .where(_s._reads)
-              .toList();
+          json['keep'] =
+              (_session._stateFilter ?? _session._stateNames().toSet())
+                  .where(_session._reads)
+                  .toList();
         }
       case 'tick':
         json['changes'] = [
           for (final c in json['changes'] as List? ?? const [])
-            if (_s._carries((c as Map)['state'] as String)) c,
+            if (_session._carries((c as Map)['state'] as String)) c,
         ];
         json['facts'] = [
           for (final f in json['facts'] as List? ?? const [])
-            if (_s._hearsFact((f as Map)['fact'] as String)) f,
+            if (_session._hearsFact((f as Map)['fact'] as String)) f,
         ];
     }
     return WireFeedItem(item.kind, json);
@@ -136,7 +137,9 @@ final class _Feed {
   void send(WireFeedItem item, [int? seq]) {
     if (!out.isPaused && _held.isEmpty) return _hand((item, seq));
     _held.add((item, seq));
-    if (_s.limits.backlog case final max? when _held.length > max) _drop();
+    if (_session.limits.backlog case final max? when _held.length > max) {
+      _drop();
+    }
   }
 
   /// Tells the client, by an empty tick, that the ticks it was not sent
@@ -191,7 +194,7 @@ final class _Feed {
   }
 
   void _describe() {
-    final d = _s._description();
+    final d = _session._description();
     _unavailable = d['unavailable']! as Map<String, String>;
     send(WireFeedItem('catalog', d));
   }
@@ -211,7 +214,7 @@ final class _Feed {
     final resuming = _registry.canResumeFeed(_sentEpoch, since);
     _seen = resuming ? since : null;
     final grants = resuming
-        ? _registry.readGrantsSince(_s.principal, since!)
+        ? _registry.readGrantsSince(_session.principal, since!)
         : const <String, int>{};
     _after.clear();
     int? refreshedAt;
@@ -219,20 +222,18 @@ final class _Feed {
       _after.addAll(grants);
       final states = <String, Object?>{};
       for (final word in grants.keys) {
-        if (_registry.stateDescriptor(word) == null || !_s._carries(word)) {
+        if (_registry.stateDescriptor(word) == null ||
+            !_session._carries(word)) {
           continue;
         }
-        states[word] = [
-          for (final v in _registry.readAll(word).entries)
-            {'key': ?v.key, 'value': v.value},
-        ];
+        states[word] = _session._stateValues(word);
         _after[word] = _registry.seq;
       }
       if (states.isNotEmpty) {
         refreshedAt = _registry.seq;
         send(
           WireFeedItem('values', {
-            'subscription': _s._subscription,
+            'subscription': _session._subscription,
             'states': states,
           }),
         );
@@ -245,54 +246,66 @@ final class _Feed {
       epoch: grants == null ? null : _sentEpoch,
       since: since,
     );
-    _items = feed.listen((i) {
-      switch (i) {
+    _items = feed.listen((item) {
+      switch (item) {
         case Snapshot():
-          _last = i.seq;
-          _seen = i.seq;
-          final states = <String, Map<String?, Object?>>{};
-          for (final e in i.states.entries) {
-            if (!_s._carries(e.key)) continue;
-            if ((_after[e.key] ?? -1) >= i.seq) {
-              states[e.key] = _registry.readAll(e.key);
-              _after[e.key] = _registry.seq;
-            } else {
-              states[e.key] = e.value;
-            }
-          }
-          send(
-            WireFeedItem('snapshot', {
-              ...Snapshot(
-                epoch: i.epoch,
-                seq: i.seq,
-                states: states,
-                factsLost: (i.factsLost && !lostAtCurrentSeq) || _factsDropped,
-              ).toJson(),
-              'subscription': _s._subscription,
-            }),
-            i.seq,
-          );
-          _factsDropped = false;
+          _sendSnapshot(item, lostAtCurrentSeq: lostAtCurrentSeq);
         case Tick():
-          _seen = i.to;
-          final t = _s._tickOf(i, _last == null ? i.from : _last! + 1, _after);
-          if (t != null) {
-            _last = i.to;
-            send(WireFeedItem('tick', t.toJson()), i.to);
-          } else if (i.to <= _s._owed || i.to == refreshedAt) {
-            // A call or the replacement state values cover this tick.
-            // Advance only after any other words in the replay were sent.
-            catchUp(i.to);
-          }
-          _availability();
+          _sendTick(item, refreshedAt: refreshedAt);
       }
       if (_after.isNotEmpty) _after.removeWhere((_, seq) => seq <= _seen!);
     });
   }
 
+  void _sendSnapshot(Snapshot snapshot, {required bool lostAtCurrentSeq}) {
+    _last = snapshot.seq;
+    _seen = snapshot.seq;
+    final states = <String, Map<String?, Object?>>{};
+    for (final entry in snapshot.states.entries) {
+      if (!_session._carries(entry.key)) continue;
+      if ((_after[entry.key] ?? -1) >= snapshot.seq) {
+        states[entry.key] = _registry.readAll(entry.key);
+        _after[entry.key] = _registry.seq;
+      } else {
+        states[entry.key] = entry.value;
+      }
+    }
+    send(
+      WireFeedItem('snapshot', {
+        ...Snapshot(
+          epoch: snapshot.epoch,
+          seq: snapshot.seq,
+          states: states,
+          factsLost: (snapshot.factsLost && !lostAtCurrentSeq) || _factsDropped,
+        ).toJson(),
+        'subscription': _session._subscription,
+      }),
+      snapshot.seq,
+    );
+    _factsDropped = false;
+  }
+
+  void _sendTick(Tick tick, {required int? refreshedAt}) {
+    _seen = tick.to;
+    final filtered = _session._tickOf(
+      tick,
+      _last == null ? tick.from : _last! + 1,
+      _after,
+    );
+    if (filtered != null) {
+      _last = tick.to;
+      send(WireFeedItem('tick', filtered.toJson()), tick.to);
+    } else if (tick.to <= _session._owed || tick.to == refreshedAt) {
+      // A call or the replacement state values cover this tick.
+      // Advance only after any other words in the replay were sent.
+      catchUp(tick.to);
+    }
+    _availability();
+  }
+
   /// The connection stopped listening.
   Future<void> _stop() async {
-    _s._feeds.remove(this);
+    _session._feeds.remove(this);
     _held.clear();
     _after.clear();
     await _grants?.cancel();

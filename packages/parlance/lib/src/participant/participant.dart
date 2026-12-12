@@ -2,22 +2,23 @@ import 'dart:async';
 
 import 'package:clock/clock.dart' show Clock;
 
-import '../registry/address.dart';
 import '../registry/access.dart';
-export '../registry/access.dart' show WordAccess;
-import '../registry/json.dart' show jsonEquals;
+import '../registry/address.dart';
 import '../registry/cause.dart';
 import '../registry/compat.dart' show WordBreak;
-import '../registry/ids.dart' show checkVocabularyName, checkWordName;
 import '../registry/descriptors.dart';
-export '../registry/descriptors.dart' show WordRole;
+import '../registry/ids.dart' show checkVocabularyName, checkWordName;
+import '../registry/json.dart' show jsonEquals;
 import '../registry/messages.dart';
 import '../registry/registry.dart';
 import '../registry/shapes.dart';
-import '../registry/words.dart';
 import '../registry/streams.dart';
+import '../registry/words.dart';
 import '../view/view.dart';
 import 'owner.dart';
+
+export '../registry/access.dart' show WordAccess;
+export '../registry/descriptors.dart' show WordRole;
 
 part 'addressed_words.dart';
 part 'targets.dart';

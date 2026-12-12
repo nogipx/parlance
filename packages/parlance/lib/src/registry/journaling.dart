@@ -9,8 +9,8 @@ import 'package:rpc_dart/internal.dart'
 
 import 'cause.dart';
 import 'messages.dart';
-import 'tracing.dart';
 import 'streams.dart';
+import 'tracing.dart';
 
 /// What happened, at the level of use, as the registry tells it (SPEC
 /// §9.3): every call as it begins and as it ends, refused ones too, every

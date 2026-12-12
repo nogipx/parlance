@@ -33,21 +33,20 @@ extension RawRegistry on Registry {
   /// the catalog, not permitted to it, a command unavailable now, or
   /// ready.
   WordStatus statusOf(String name, {required Principal by}) {
-    final n = name;
-    if (_commands[n] case final c?) {
-      if (_accessFor(n, by) == Access.deny) return const WordNotPermitted();
-      if (c.whyNot?.call() case final why?) return WordUnavailable(why);
+    if (_commands[name] case final command?) {
+      if (_accessFor(name, by) == Access.deny) return const WordNotPermitted();
+      if (command.whyNot?.call() case final why?) return WordUnavailable(why);
       return const WordReady();
     }
-    if (_streams[n] case final s?) {
-      if (!mayRead(by, n)) return const WordNotPermitted();
-      if (s.whyNot?.call() case final why?) return WordUnavailable(why);
+    if (_streams[name] case final stream?) {
+      if (!mayRead(by, name)) return const WordNotPermitted();
+      if (stream.whyNot?.call() case final why?) return WordUnavailable(why);
       return const WordReady();
     }
-    if (!_states.containsKey(n) && !_facts.containsKey(n)) {
+    if (!_states.containsKey(name) && !_facts.containsKey(name)) {
       return const WordMissing();
     }
-    return mayRead(by, n) ? const WordReady() : const WordNotPermitted();
+    return mayRead(by, name) ? const WordReady() : const WordNotPermitted();
   }
 
   /// [statusOf] now, then when its descriptor, access or availability changes.
@@ -429,11 +428,9 @@ extension RawRegistry on Registry {
   /// Facts as they are committed, of [fact] only when given.
   Stream<FactMessage> facts({String? fact}) {
     if (fact == null) return ticks.expand((t) => t.facts);
-    // Filter each tick by the exact fact name.
-    return ticks.expand((t) {
-      final name = fact;
-      return t.facts.where((f) => f.fact == name);
-    });
+    return ticks.expand(
+      (tick) => tick.facts.where((event) => event.fact == fact),
+    );
   }
 
   /// The last [n] facts of [fact], oldest first.
@@ -454,7 +451,7 @@ extension RawRegistry on Registry {
       since != null &&
       since <= seq &&
       (since == seq ||
-          (_retained.isNotEmpty && _retained.first.from <= since + 1));
+          (_retained.isNotEmpty && _retained.first.tick.from <= since + 1));
 
   /// The feed (SPEC §12): resumes after `since` of [epoch] when it is still
   /// retained, else starts with a snapshot.
@@ -465,7 +462,7 @@ extension RawRegistry on Registry {
       onListen: () {
         var last = seq;
         if (since != null && canResumeFeed(epoch, since)) {
-          for (final t in _retained) {
+          for (final t in _retainedTicks) {
             if (t.to > since) out.add(t);
           }
         } else {
@@ -545,35 +542,29 @@ extension RawRegistry on Registry {
     Cause? cause,
     CancellationToken? cancel,
   }) {
-    final asked = command;
-    if (_commands.containsKey(command)) _uses.called(asked, by);
+    if (_commands.containsKey(command)) _uses.called(command, by);
     final callId = id ?? newId();
-    cause = _inConversation(cause ?? Cause(by));
-    _converse(callId, command, cause);
+    final callCause = _inConversation(cause ?? Cause(by));
+    _converse(callId, command, callCause);
     final query = _commands[command]?.query ?? false;
-    // A query may ask another; a command it may not call.
-    if (!query) refuseInQuery('call $command');
-    if (query) {
-      // A query only answers: nothing to hold an id to, nothing to record.
-      return _run(
-        callId,
-        command,
-        params,
-        cause,
-        record: false,
-        cancel: cancel,
-      );
-    }
+    Future<CallResult<Object?>> execute() => _Invocation(
+      this,
+      callId,
+      command,
+      params,
+      callCause,
+      record: !query,
+    ).run(cancel);
+
+    // Queries bypass retry tracking and may run inside another query.
+    if (query) return execute();
+    refuseInQuery('call $command');
     final now = clock.now();
     _forget(_calls, (c) => c.at, now);
     if (_calls[callId] case final seen?) {
-      _decision(callId, command, cause, 'retry', {'requested': asked});
-      // An id stands for one call: another one with it is refused, not
-      // answered the first call's result.
-      if (seen.command != command ||
-          seen.by != by ||
-          !jsonEquals(seen.params.json, params.json)) {
-        _decision(callId, command, cause, 'idConflict');
+      _decision(callId, command, callCause, 'retry', {'requested': command});
+      if (!seen.matches(command, by, params)) {
+        _decision(callId, command, callCause, 'idConflict');
         return Future.value(
           CallRefused(
             Refusal.idConflict,
@@ -586,62 +577,48 @@ extension RawRegistry on Registry {
           CallRefused(Refusal.notPermitted, '$by may not call $command'),
         );
       }
-      _warnAccess(asked, by, AccessOperation.call, id: callId, cause: cause);
-      // A retry waits for how the first call ended, late too, as long as
-      // a call waits; it stops waiting when it cancels, and the first call
-      // goes on.
-      _decision(callId, command, cause, 'reused');
-      final deadline = _commands[command]?.descriptor.deadline;
-      return untilCancelled(
-        deadline == null
-            ? seen.result
-            : seen.result.timeout(
-                deadline,
-                onTimeout: () => const CallTimedOut(),
-              ),
-        cancel,
-        () => const CallCancelled(),
-      );
-    }
-    final result = _run(callId, command, params, cause, cancel: cancel);
-    // Only an id the caller gave can be given again: one made here is
-    // nobody's to retry with.
-    if (id != null) {
-      final seen = _Seen(
-        now,
+      _warnAccess(
         command,
-        params.shape == null ? Kept.json(freezeJson(params.json)) : params,
         by,
-        result,
+        AccessOperation.call,
+        id: callId,
+        cause: callCause,
       );
-      _calls[callId] = seen;
-      if (_calls.length > limits.dedupLimit) _calls.remove(_calls.keys.first);
-      // Cancelled before its handler began, it did not run: the id is not
-      // held to that, and a retry with it runs the call. One cancelled
-      // later answers its late end ([_run]).
-      unawaited(
-        result.then((r) {
-          if (r is CallCancelled &&
-              identical(seen.result, result) &&
-              identical(_calls[callId], seen)) {
-            _calls.remove(callId);
-          }
-        }),
-      );
+      _decision(callId, command, callCause, 'reused');
+      return seen.wait(_commands[command]?.descriptor.deadline, cancel);
     }
+    final result = execute();
+    if (id == null) return result;
+
+    // Only caller-supplied IDs can be retried.
+    final seen = _SeenCall(
+      now,
+      command,
+      params.shape == null ? Kept.json(freezeJson(params.json)) : params,
+      by,
+      result,
+    );
+    _calls[callId] = seen;
+    if (_calls.length > limits.dedupLimit) _calls.remove(_calls.keys.first);
+
+    // Cancellation before dispatch frees the ID. After dispatch the handler
+    // replaces seen.result with its eventual answer, which retries must keep.
+    unawaited(
+      result.then((reply) {
+        if (reply is CallCancelled &&
+            identical(seen.result, result) &&
+            identical(_calls[callId], seen)) {
+          _calls.remove(callId);
+        }
+      }),
+    );
     return result;
   }
 
   /// Adds a guard (SPEC §10), asked for every call in the order guards
   /// were added.
-  IHandle addGuard(String id, GuardCheck check) {
-    if (_guards.containsKey(id)) throw StateError('guard $id exists');
-    final g = _Guard(id, check);
-    _guards[id] = g;
-    return Disposer(() {
-      if (_guards[id] == g) _guards.remove(id);
-    });
-  }
+  IHandle addGuard(String id, GuardCheck check) =>
+      _registerGuard(_LocalGuard(id, check));
 
   /// Adds a guard whose check another makes across a connection (SPEC
   /// §22.4): asked in its turn with the guards; no answer within [timeout]
@@ -651,12 +628,14 @@ extension RawRegistry on Registry {
     Future<String?> Function(PendingCall call) ask, {
     Duration timeout = const Duration(seconds: 2),
     bool Function(String command)? judges,
-  }) {
+  }) => _registerGuard(_AskedGuard(id, ask, timeout, judges));
+
+  IHandle _registerGuard(_Guard guard) {
+    final id = guard.id;
     if (_guards.containsKey(id)) throw StateError('guard $id exists');
-    final g = _Guard.asked(id, ask, timeout, judges);
-    _guards[id] = g;
+    _guards[id] = guard;
     return Disposer(() {
-      if (_guards[id] == g) _guards.remove(id);
+      if (identical(_guards[id], guard)) _guards.remove(id);
     });
   }
 }

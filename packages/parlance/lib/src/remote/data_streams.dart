@@ -1,8 +1,10 @@
 import 'dart:async';
-import 'package:rpc_dart/rpc_dart.dart';
+
 import 'package:rpc_dart/internal.dart' show StreamSource;
-import '../registry/streams.dart';
+import 'package:rpc_dart/rpc_dart.dart';
+
 import '../registry/json.dart' show jsonWeight;
+import '../registry/streams.dart';
 import 'contract.dart';
 
 /// Data frames carry terminal failures explicitly, without transport redaction.

@@ -1,4 +1,5 @@
 import 'dart:async';
+
 import 'package:rpc_dart/internal.dart'
     show BoundedStreamBridge, StreamBufferLimits, StreamBridgeStats;
 
@@ -230,6 +231,29 @@ final class StreamLease {
   StreamFailure failure = const StreamFailure(
     StreamFailureCode.cancelled,
     'the subscription was cancelled',
+  );
+
+  /// Input completion leaves the output open. An input failure ends both.
+  Stream<Object?> bindInput(
+    Stream<Object?> Function() source, {
+    required StreamLimits limits,
+    required int Function(Object?) weigh,
+    DataStreamStats? stats,
+  }) => boundedStream<Object?>(
+    source,
+    pauseSource: true,
+    limits: limits,
+    stats: stats,
+    weigh: weigh,
+    cancel: token,
+    onClosed: (_, _, error) {
+      if (error == null) return;
+      end(
+        error is StreamFailure
+            ? error
+            : StreamFailure(StreamFailureCode.failed, '$error'),
+      );
+    },
   );
 
   /// Ends it once, retaining the first terminal reason.

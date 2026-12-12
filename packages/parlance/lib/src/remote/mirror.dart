@@ -57,19 +57,24 @@ final class RegistryMirror {
   /// The catalog as the session's principal sees it (`describeFor`).
   Map<String, Object?> get catalog => _catalog;
 
+  /// Whether the current catalog declares [name] as a query.
+  bool isQuery(String name) => _words[name] == 'query';
+
   /// Whether the session's principal can use the word [name] now (SPEC
   /// §6.5), as the catalog and the availability the feed brought last say.
   WordStatus statusOf(String name) {
-    final n = name;
-    final kind = _words[n];
+    final kind = _words[name];
     if (kind == null) return const WordMissing();
-    if (_closed.contains(n)) return const WordNotPermitted();
-    if (kind == 'command' ||
-        kind == 'query' ||
-        kind == 'serverStream' ||
-        kind == 'clientStream' ||
-        kind == 'bidiStream') {
-      if (_unavailable[n] case final why?) return WordUnavailable(why);
+    if (_closed.contains(name)) return const WordNotPermitted();
+    switch (kind) {
+      case 'command' ||
+          'query' ||
+          'serverStream' ||
+          'clientStream' ||
+          'bidiStream':
+        if (_unavailable[name] case final reason?) {
+          return WordUnavailable(reason);
+        }
     }
     return const WordReady();
   }
@@ -203,12 +208,11 @@ final class RegistryMirror {
   /// none, or a word of a kind a newer parlance has and this one does not
   /// (SPEC §14).
   Descriptor? descriptorOf(String name) {
-    final n = name;
-    if (_descriptors[n] case final d?) return d;
-    final json = _descriptorJson[n];
+    if (_descriptors[name] case final cached?) return cached;
+    final json = _descriptorJson[name];
     if (json == null) return null;
     try {
-      return _descriptors[n] = Descriptor.fromJson(json);
+      return _descriptors[name] = Descriptor.fromJson(json);
     } on FormatException {
       return null;
     }

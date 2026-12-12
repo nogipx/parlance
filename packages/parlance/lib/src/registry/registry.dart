@@ -1,20 +1,16 @@
-import 'address.dart';
-import 'access.dart';
-import 'dart:developer' as developer;
 import 'dart:async';
 import 'dart:collection';
+import 'dart:developer' as developer;
 
 import 'package:clock/clock.dart' as clock_zone;
 import 'package:clock/clock.dart' show Clock;
 import 'package:rpc_dart/logger.dart';
 
 import '../core/core.dart';
-
-export 'package:rpc_dart/logger.dart'
-    show LogScope, LogSpanHandle, LogSpanStatus, RpcLogLevel;
-export '../core/core.dart' show Disposer, IHandle;
-
+import 'access.dart';
+import 'address.dart';
 import 'built_against.dart';
+import 'cancellation.dart';
 import 'cause.dart';
 import 'descriptors.dart';
 import 'ids.dart';
@@ -22,21 +18,25 @@ import 'journaling.dart';
 import 'json.dart';
 import 'messages.dart';
 import 'shapes.dart';
+import 'streams.dart';
 import 'tracing.dart';
 import 'types.dart';
 import 'uses.dart';
-import 'cancellation.dart';
-import 'streams.dart';
 
+export 'package:rpc_dart/logger.dart'
+    show LogScope, LogSpanHandle, LogSpanStatus, RpcLogLevel;
+
+export '../core/core.dart' show Disposer, IHandle;
 export 'cancellation.dart' show CancellationToken;
 
+part 'registry_access.dart';
 part 'registry_calls.dart';
 part 'registry_diagnostics.dart';
-part 'registry_access.dart';
-part 'registry_words.dart';
+part 'registry_invocation.dart';
 part 'registry_raw.dart';
-part 'registry_streams.dart';
 part 'registry_stream_observations.dart';
+part 'registry_streams.dart';
+part 'registry_words.dart';
 
 /// How much a host keeps of what passed (SPEC §14): what it still answers
 /// a retry, a feed catching up and `recent` from. The defaults suit an
@@ -94,10 +94,6 @@ final class HostLimits {
   /// Bounds on data streams, per participant and per subscription.
   final StreamLimits streams;
 }
-
-/// What a caller's cancel answers in place of a handler's answer: no
-/// answer can be it.
-final Object _cancelledMark = Object();
 
 /// The registry: the vocabulary, its values, calls, guards and the feed (SPEC §§5–12).
 ///
@@ -517,9 +513,11 @@ final class Registry {
   /// change that replaces it weighed when it came.
   final Map<(Object, Object?), int> _heldWeights = {};
 
-  final ListQueue<Tick> _retained = ListQueue();
-  final ListQueue<int> _retainedWeights = ListQueue();
+  final ListQueue<({Tick tick, int bytes})> _retained = ListQueue();
   int _retainedBytes = 0;
+  Iterable<Tick> get _retainedTicks => _retained.map((entry) => entry.tick);
+  Iterable<Tick> get _newestTicksFirst => _retainedTicks.toList().reversed;
+
   final Map<String, _RecentFacts> _recent = {};
 
   /// The facts [_recent] keeps, by id: what a message follows from is
@@ -609,95 +607,110 @@ final class Registry {
 
   /// Turns what the hub committed into the registry's tick: names, ids,
   /// causes and the time.
-  void _committed(LocalTick t) {
-    final now = clock.now();
-    final changes = <StateChange>[
-      for (final c in t.changes)
-        // Of a state that went, only its removals: a batch that threw puts
-        // back what was written before it went.
-        if (c.removed || !_retired.contains(c.state))
-          keptChange(
-            seq: c.seq,
-            id: newId(),
-            state: _names[c.state]!,
-            key: c.key as String?,
-            value: c.value,
-            previous: c.previous,
-            removed: c.removed,
-            cause: c.tag! as Cause,
-            at: now,
-            shape: _shapeOf[c.state]!,
-          ),
-    ];
-    final committed = <FactMessage>[
-      for (final e in t.facts)
-        if (e.tag case (final String id, final Cause cause))
-          keptFact(
-            seq: e.seq,
-            id: id,
-            fact: _names[e.fact]!,
-            payload: e.value,
-            cause: cause,
-            at: now,
-            shape: _shapeOf[e.fact]!,
-          ),
-    ];
-    final tick = Tick(
-      epoch: epoch,
-      from: t.from,
-      to: t.to,
-      changes: List.unmodifiable(changes),
-      facts: List.unmodifiable(committed),
-    );
+  void _committed(LocalTick local) {
+    final tick = _materializeTick(local);
     _logTick(tick);
     _journal.tick(tick);
     _builtAgainst.ticked(tick);
-    int weigh(Object of, Object? v) => v == null ? 8 : _shapeOf[of]!.weigh(v);
+    _retainTick(local, tick);
+    if (!_ticks.isClosed) _ticks.add(tick);
+  }
+
+  Tick _materializeTick(LocalTick local) {
+    final now = clock.now();
+    final changes = <StateChange>[
+      for (final change in local.changes)
+        // Of a state that went, only its removals: a batch that threw puts
+        // back what was written before it went.
+        if (change.removed || !_retired.contains(change.state))
+          keptChange(
+            seq: change.seq,
+            id: newId(),
+            state: _names[change.state]!,
+            key: change.key as String?,
+            value: change.value,
+            previous: change.previous,
+            removed: change.removed,
+            cause: change.tag! as Cause,
+            at: now,
+            shape: _shapeOf[change.state]!,
+          ),
+    ];
+    final committed = <FactMessage>[
+      for (final event in local.facts)
+        if (event.tag case (final String id, final Cause cause))
+          keptFact(
+            seq: event.seq,
+            id: id,
+            fact: _names[event.fact]!,
+            payload: event.value,
+            cause: cause,
+            at: now,
+            shape: _shapeOf[event.fact]!,
+          ),
+    ];
+    return Tick(
+      epoch: epoch,
+      from: local.from,
+      to: local.to,
+      changes: List.unmodifiable(changes),
+      facts: List.unmodifiable(committed),
+    );
+  }
+
+  void _retainTick(LocalTick local, Tick tick) {
+    int weigh(Object word, Object? value) =>
+        value == null ? 8 : _shapeOf[word]!.weigh(value);
     var weight = 0;
     final factWeights = <int>[];
-    for (final c in t.changes) {
-      // The JSON told of a value that changed is of the value before.
-      final state = _states[_names[c.state]];
-      if (state != null && identical(state.local, c.state)) {
-        state._json.remove(c.key);
+    for (final change in local.changes) {
+      // A replacement invalidates the JSON cached for this key.
+      final state = _states[_names[change.state]];
+      if (state != null && identical(state.local, change.state)) {
+        state._json.remove(change.key);
       }
-      // The value before was weighed when it came: not again.
-      final at = (c.state, c.key);
-      final before = _heldWeights.remove(at) ?? weigh(c.state, c.previous);
-      final now = weigh(c.state, c.value);
-      if (!c.removed) _heldWeights[at] = now;
+      // Reuse the previous weight when available.
+      final at = (change.state, change.key);
+      final before =
+          _heldWeights.remove(at) ?? weigh(change.state, change.previous);
+      final now = weigh(change.state, change.value);
+      if (!change.removed) _heldWeights[at] = now;
       weight += now + before;
     }
-    for (final e in t.facts) {
-      if (e.tag is! (String, Cause)) continue;
-      final w = weigh(e.fact, e.value);
-      factWeights.add(w);
-      weight += w;
+    for (final event in local.facts) {
+      if (event.tag is! (String, Cause)) continue;
+      final bytes = weigh(event.fact, event.value);
+      factWeights.add(bytes);
+      weight += bytes;
     }
-    _retained.add(tick);
-    _retainedWeights.add(weight);
+    _retained.add((tick: tick, bytes: weight));
     _retainedBytes += weight;
     while (_retained.length > limits.retainTicks ||
         (_retained.length > 1 && _retainedBytes > limits.retainBytes)) {
       final dropped = _retained.removeFirst();
-      _retainedBytes -= _retainedWeights.removeFirst();
-      for (final c in dropped.changes) {
-        _forgottenChanges.add((state: c.state, key: c.key));
+      _retainedBytes -= dropped.bytes;
+      for (final change in dropped.tick.changes) {
+        _forgottenChanges.add((state: change.state, key: change.key));
       }
     }
     _trimPolicyHistory();
-    for (final (i, f) in committed.indexed) {
-      final q = _recent.putIfAbsent(f.fact, _RecentFacts.new);
-      q.add(f, factWeights[i]);
-      _recentById[f.id] = f;
-      while (q.length > limits.recentPerFact ||
-          (q.length > 1 && q.bytes > limits.retainBytes)) {
-        final gone = q.removeFirst();
-        // An id said again past the dedup window may name a newer one.
-        if (identical(_recentById[gone.id], gone)) _recentById.remove(gone.id);
+    for (final (index, fact) in tick.facts.indexed) {
+      _retainFact(fact, factWeights[index]);
+    }
+  }
+
+  void _retainFact(FactMessage fact, int bytes) {
+    final recent = _recent.putIfAbsent(fact.fact, _RecentFacts.new);
+    recent.add(fact, bytes);
+    _recentById[fact.id] = fact;
+    while (recent.length > limits.recentPerFact ||
+        (recent.length > 1 && recent.bytes > limits.retainBytes)) {
+      final dropped = recent.removeFirst();
+      // An ID can be reused after the dedup window.
+      if (identical(_recentById[dropped.id], dropped)) {
+        _recentById.remove(dropped.id);
       }
     }
-    if (!_ticks.isClosed) _ticks.add(tick);
   }
 
   // --- Reading ---------------------------------------------------------------
@@ -844,12 +857,12 @@ final class Registry {
         if (c.cause.conversationOf(c.id) == id) c,
     ],
     changes: [
-      for (final t in _retained)
+      for (final t in _retainedTicks)
         for (final c in t.changes)
           if (c.cause.conversationOf(c.id) == id) c,
     ],
     facts: [
-      for (final t in _retained)
+      for (final t in _retainedTicks)
         for (final f in t.facts)
           if (f.cause.conversationOf(f.id) == id) f,
     ],
@@ -858,13 +871,7 @@ final class Registry {
   // --- Use -------------------------------------------------------------------
 
   late final WordUses _uses = WordUses(
-    isWord: (name) {
-      final word = name;
-      return _states[word] != null ||
-          _commands[word] != null ||
-          _facts[word] != null ||
-          _streams[word] != null;
-    },
+    isWord: (name) => _declared(name) != null,
     perWord: limits.usersPerWord,
     clock: clock,
   );
@@ -909,7 +916,7 @@ final class Registry {
 
   // --- Calls -----------------------------------------------------------------
 
-  final LinkedHashMap<String, _Seen> _calls = LinkedHashMap();
+  final LinkedHashMap<String, _SeenCall> _calls = LinkedHashMap();
   late final CallTraces _trace = CallTraces(
     _callLog,
     on: _traced,
@@ -1014,321 +1021,13 @@ final class Registry {
   /// The last committed change of [state] (of [key]) still retained, or
   /// null: with its cause, it says why the state is as it is.
   StateChange? lastChange(String state, {String? key}) {
-    for (final t in _retained.toList().reversed) {
+    for (final t in _newestTicksFirst) {
       for (final c in t.changes.reversed) {
         if (c.state == state && c.key == key) return c;
       }
     }
     return null;
   }
-
-  Future<CallResult<Object?>> _run(
-    String id,
-    String command,
-    Kept rawParams,
-    Cause cause, {
-    bool record = true,
-    CancellationToken? cancel,
-  }) async {
-    final started = clock.now();
-    var params = rawParams;
-    final ambiguous =
-        _recentCalls.containsKey(id) ||
-        _running.containsKey(id) ||
-        _pendingCalls.containsKey(id);
-    CallStarted? runningEntry;
-
-    JournalDiagnostic? pendingObservation;
-    CallResult<Object?>? replyResult;
-    DateTime? repliedAt;
-    CallResult<Object?> finish(CallResult<Object?> r, {bool late = false}) {
-      if (identical(_pendingCalls[id], pendingObservation)) {
-        _pendingCalls.remove(id);
-      }
-      if (r is CallDone<Object?>) _builtAgainst.answered(command, cause.by, r);
-      if (r case CallRefused(:final code, why: final reason, :final guard)) {
-        if (record) {
-          _decision(id, command, cause, 'refused', {
-            'code': code.name,
-            'why': reason.length > 1024 ? reason.substring(0, 1024) : reason,
-            'guard': guard,
-            'accessRevision': accessRevision(command, by: cause.by),
-            if (code == Refusal.notPermitted)
-              ..._accessEvidence(command, cause.by),
-          });
-        }
-        if (_callLog.isEnabled(RpcLogLevel.info)) {
-          _callLog.info(
-            'refused',
-            data: {
-              'command': command,
-              'code': code.name,
-              'id': id,
-              'conversation': cause.conversationOf(id),
-              'by': cause.by.selector,
-              'origin': cause.originOf(command).word,
-              'originBy': cause.originOf(command).by.selector,
-              'reason': reason,
-              'guard': ?guard,
-            },
-          );
-        }
-      }
-      if (record && !_disposing && !_records.isClosed) {
-        _remember(
-          keptRecord(
-            id: id,
-            command: command,
-            params: params,
-            cause: cause,
-            result: r,
-            started: started,
-            ambiguous:
-                ambiguous ||
-                (_recentCalls[id]?.ambiguous ?? false) ||
-                (_running[id] != null &&
-                    !identical(_running[id], runningEntry)),
-            finished: clock.now(),
-            late: late,
-            replyResult: late ? replyResult : null,
-            repliedAt: late ? repliedAt : null,
-          ),
-        );
-      }
-      return r;
-    }
-
-    try {
-      if (record) {
-        pendingObservation = _waiting(id, command, cause, 'attempt', {
-          'accessRevision': accessRevision(command, by: cause.by),
-        });
-        _pendingCalls[id] = pendingObservation;
-      }
-      final entry = _commands[command];
-      if (entry == null) {
-        return finish(
-          CallRefused(Refusal.unknownCommand, 'no command $command'),
-        );
-      }
-      final d = entry.descriptor;
-      try {
-        params = _admitParams(entry.params, rawParams);
-      } on TypeMismatch catch (e) {
-        return finish(CallRefused(Refusal.invalidParams, '$e'));
-      }
-      if (_accessFor(command, cause.by) == Access.deny) {
-        return finish(
-          CallRefused(
-            Refusal.notPermitted,
-            '${cause.by} may not call $command',
-          ),
-        );
-      }
-      if (record) {
-        _decision(
-          id,
-          command,
-          cause,
-          'access.allowed',
-          _accessEvidence(command, cause.by),
-        );
-      }
-      _warnAccess(
-        command,
-        cause.by,
-        entry.query ? AccessOperation.query : AccessOperation.call,
-        id: id,
-        cause: cause,
-      );
-      if (entry.whyNot?.call() case final why?) {
-        return finish(CallRefused(Refusal.unavailable, why));
-      }
-      // The guards are judged here, not in a method of their own: with none
-      // asked, nothing is awaited before the handler runs, and an await of
-      // even a method with nothing to wait for would let other work in first
-      // (the journal's order would show it).
-      final pending = PendingCall._kept(id, d, params, cause);
-      var asked = false;
-      for (final g in [..._guards.values]) {
-        String? why;
-        // One that judges no call of this command is not asked: nothing to
-        // wait for, and the handler still begins as the call is made.
-        if (g.judges case final j? when !j(command)) continue;
-        if (g.ask case final ask?) {
-          asked = true;
-          if (record) {
-            pendingObservation = _waiting(id, command, cause, 'guard.waiting', {
-              'guard': g.id,
-            });
-            _pendingCalls[id] = pendingObservation;
-          }
-          // Asked across a connection: no answer in time, or none at all,
-          // denies, since the one who keeps the rule could not say.
-          try {
-            // Its caller's cancel ends the wait: the call does not run.
-            why = await untilCancelled(
-              ask(pending).timeout(g.timeout!),
-              cancel,
-              () => null,
-            );
-            if (cancel?.isCancelled ?? false) {
-              return finish(const CallCancelled());
-            }
-          } on Object catch (e) {
-            why = 'its guard ${g.id} could not be asked: $e';
-            if (_callLog.isEnabled(RpcLogLevel.warning)) {
-              _callLog.warning(
-                'guard could not be asked',
-                error: e,
-                data: {'guard': g.id, 'command': command, 'id': id},
-              );
-            }
-          }
-        } else {
-          try {
-            why = g.check!(pending);
-          } catch (e, s) {
-            // A guard that cannot judge denies, as one asked across a
-            // connection that cannot answer does: the rule it keeps holds.
-            why = 'its guard ${g.id} failed: $e';
-            _onError(e, s);
-          }
-        }
-        if (record) {
-          _decision(id, command, cause, 'guard.decided', {
-            'guard': g.id,
-            'allowed': why == null,
-            if (why != null)
-              'why': why.length > 1024 ? why.substring(0, 1024) : why,
-          });
-        }
-        if (why == null) continue;
-        return finish(CallRefused(Refusal.denied, why, guard: g.id));
-      }
-
-      // An asked guard may take a while: the command may be gone by now, or
-      // unable to run.
-      if (_commands[command] != entry) {
-        return finish(CallRefused(Refusal.unknownCommand, '$command is gone'));
-      }
-      if (_accessFor(command, cause.by) == Access.deny) {
-        return finish(
-          CallRefused(
-            Refusal.notPermitted,
-            '${cause.by} may not call $command',
-          ),
-        );
-      }
-      if (asked) {
-        if (entry.whyNot?.call() case final why?) {
-          return finish(CallRefused(Refusal.unavailable, why));
-        }
-      }
-      // Cancelled before its handler began: it does not run.
-      if (cancel?.isCancelled ?? false) return finish(const CallCancelled());
-
-      CallResult<Object?> answered(Object? answer) {
-        if (entry.returns case final t?) {
-          try {
-            return keptDone(Kept(t.check(answer), t is JsonValue ? null : t));
-          } on TypeMismatch catch (e) {
-            return CallFailed('returned a wrong value: $e');
-          }
-        }
-        return const CallDone(null);
-      }
-
-      final expired = CancellationToken();
-      final span = _trace.open(id, command, params, cause, query: entry.query);
-      final returns = entry.returns;
-      final served = CommandCall._kept(
-        id,
-        command,
-        params,
-        cause,
-        expired,
-        returns is JsonValue ? null : returns,
-        span: span,
-      );
-      if (record) {
-        if (identical(_pendingCalls[id], pendingObservation)) {
-          _pendingCalls.remove(id);
-        }
-        final s = keptStarted(
-          id: id,
-          command: command,
-          params: params,
-          cause: cause,
-          started: started,
-          ambiguous: ambiguous,
-        );
-        runningEntry = s;
-        _running[id] = s;
-        if (!_starts.isClosed) _starts.add(s);
-        _journal.started(s);
-      }
-      final work = Future.sync(
-        () => entry.query
-            ? asQuery(command, () => entry.local.call(served))
-            : entry.local.call(served),
-      );
-      // The handler goes on after its caller stopped waiting: its end is
-      // recorded as late, and a retry with the call's id waits for it, not
-      // for why this caller stopped.
-      CallResult<Object?> stop(CallResult<Object?> why, String event) {
-        replyResult = why;
-        repliedAt = clock.now();
-        expired.cancel();
-        span.event(event, level: RpcLogLevel.warning);
-        final late = work.then(
-          answered,
-          onError: (Object e, StackTrace s) => _ended(id, e, s),
-        );
-        unawaited(
-          late.then((r) {
-            if (identical(_running[id], runningEntry)) _running.remove(id);
-            _trace.close(id, span, r, late: true, query: entry.query);
-            finish(r, late: true);
-          }),
-        );
-        if (_calls[id] case final c?) c.result = late;
-        return why;
-      }
-
-      CallResult<Object?> result;
-      try {
-        // What the caller's cancel says, once it came: a mark, as a handler's
-        // answer can be anything.
-        final first = await untilCancelled<Object?>(
-          work,
-          cancel,
-          () => _cancelledMark,
-        ).timeout(d.deadline);
-        result = identical(first, _cancelledMark)
-            ? stop(const CallCancelled(), 'cancelled')
-            : answered(first);
-      } on TimeoutException {
-        result = stop(const CallTimedOut(), 'timed out');
-      } catch (e, s) {
-        result = _ended(id, e, s);
-      }
-      if (result is! CallTimedOut && result is! CallCancelled) {
-        if (identical(_running[id], runningEntry)) _running.remove(id);
-        _trace.close(id, span, result, query: entry.query);
-      }
-      return finish(result);
-    } finally {
-      if (identical(_pendingCalls[id], pendingObservation)) {
-        _pendingCalls.remove(id);
-      }
-    }
-  }
-
-  /// How a call [id] whose handler threw [e] ended: `lost` when its answer
-  /// could not come back ([AnswerLost]), else `failed`.
-  static CallResult<Object?> _ended(String id, Object e, StackTrace s) =>
-      e is AnswerLost ? CallLost(id, e.how) : CallFailed(e, s);
 
   // --- Lifetime --------------------------------------------------------------
 
@@ -1399,7 +1098,6 @@ final class Registry {
     _recentCalls.clear();
     _recentCallBytes = 0;
     _retained.clear();
-    _retainedWeights.clear();
     _retainedBytes = 0;
     _recent.clear();
     _recentById.clear();

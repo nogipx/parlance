@@ -78,6 +78,70 @@ final class _StreamEntry {
   final Shape<Object?> item;
   final Shape<Object?>? input;
   final Set<StreamLease> open = {};
+
+  Stream<Object?> bindInput(
+    Stream<Object?> source,
+    Shape<Object?>? sourceShape,
+    StreamLease lease,
+    StreamLimits limits,
+    DataStreamStats stats,
+  ) {
+    // Admission has verified that this word accepts input.
+    final target = input!;
+    Object? convert(Object? value) {
+      try {
+        if (sourceShape == null || identical(sourceShape, target)) {
+          return target.check(value);
+        }
+        return target.check(target.fromJson(sourceShape.toJson(value)));
+      } on Object catch (error) {
+        throw StreamFailure(StreamFailureCode.invalidArgument, '$error');
+      }
+    }
+
+    return lease.bindInput(
+      () => source.map(convert),
+      limits: limits,
+      stats: stats,
+      weigh: (value) => jsonWeight(target.toJson(value)),
+    );
+  }
+
+  Stream<T> serve<T>(StreamCall call, Shape<T> itemShape) {
+    final singleResult = call.kind == 'clientStream';
+    var count = 0;
+    final result = handler(call).map((value) {
+      try {
+        if (singleResult && ++count > 1) {
+          throw const StreamFailure(
+            StreamFailureCode.invalidArgument,
+            'a client stream returns exactly one result',
+          );
+        }
+        final checked = item.check(value);
+        if (identical(itemShape, item)) return checked as T;
+        return itemShape.fromJson(item.toJson(checked));
+      } on Object catch (e) {
+        throw StreamFailure(StreamFailureCode.invalidArgument, '$e');
+      }
+    });
+    if (!singleResult) return result;
+    return result.transform(
+      StreamTransformer.fromHandlers(
+        handleDone: (sink) {
+          if (count == 0) {
+            sink.addError(
+              const StreamFailure(
+                StreamFailureCode.invalidArgument,
+                'a client stream ended without its result',
+              ),
+            );
+          }
+          sink.close();
+        },
+      ),
+    );
+  }
 }
 
 /// The library's definitions and subscriptions for data streams.
@@ -118,6 +182,77 @@ extension RegistryStreams on Registry {
     return Disposer(() => _undefine(d.name));
   }
 
+  (_StreamEntry, Kept) _admitStream(
+    String name,
+    Kept params,
+    Principal by, {
+    required String kind,
+    required bool hasInput,
+  }) {
+    final entry = _streams[name];
+    if (entry == null) throw StreamFailure(StreamFailureCode.missing, name);
+    if (entry.descriptor.kind != kind || (entry.input != null) != hasInput) {
+      throw const StreamFailure(
+        StreamFailureCode.invalidArgument,
+        'the stream word has a different interaction type',
+      );
+    }
+    if (!mayRead(by, name)) {
+      throw StreamFailure(
+        StreamFailureCode.notPermitted,
+        '$by may not subscribe to $name',
+      );
+    }
+    if (entry.whyNot?.call() case final why?) {
+      throw StreamFailure(StreamFailureCode.unavailable, why);
+    }
+    Kept admitted;
+    try {
+      admitted = _admitParams(entry.params, params);
+    } on Object catch (e) {
+      throw StreamFailure(StreamFailureCode.invalidArgument, '$e');
+    }
+    // Availability and serializers are user code: they may withdraw an owner.
+    if (_disposing || !identical(_streams[name], entry)) {
+      throw const StreamFailure(
+        StreamFailureCode.unavailable,
+        'the stream owner was withdrawn during admission',
+      );
+    }
+    if (!mayRead(by, name)) {
+      throw StreamFailure(
+        StreamFailureCode.notPermitted,
+        '$by may not use $name',
+      );
+    }
+    return (entry, admitted);
+  }
+
+  IHandle _reserveStream(
+    _StreamEntry entry,
+    StreamLease lease,
+    Principal reader,
+    int? limit,
+  ) {
+    final active = _streamReaders.putIfAbsent(reader, () => {});
+    if (limit != null && active.length >= limit) {
+      if (active.isEmpty) _streamReaders.remove(reader);
+      throw const StreamFailure(
+        StreamFailureCode.resourceExhausted,
+        'too many active stream subscriptions',
+      );
+    }
+    active.add(lease);
+    entry.open.add(lease);
+    return Disposer(() {
+      active.remove(lease);
+      if (active.isEmpty && identical(_streamReaders[reader], active)) {
+        _streamReaders.remove(reader);
+      }
+      entry.open.remove(lease);
+    });
+  }
+
   /// Opens one lazy stream. Elements are neither retained nor committed.
   Stream<T> openStream<T>(
     String name,
@@ -137,13 +272,12 @@ extension RegistryStreams on Registry {
       limits ?? StreamLimits.unbounded,
     );
     final lease = lifetime ?? StreamLease();
-    _StreamEntry? entry;
+    IHandle? reservation;
     IHandle? cancelled;
     IHandle? use;
     _StreamObservation? observation;
     final inputStats = DataStreamStats();
     final outputStats = DataStreamStats();
-    var registered = false;
     final id = newId();
     return boundedStream<T>(
       () {
@@ -160,7 +294,7 @@ extension RegistryStreams on Registry {
             'the host ended',
           );
         }
-        observation = _StreamObservation(
+        final current = _StreamObservation(
           this,
           id,
           name,
@@ -169,57 +303,21 @@ extension RegistryStreams on Registry {
           input: inputStats,
           output: outputStats,
         );
-        final found = _streams[name];
-        if (found == null) throw StreamFailure(StreamFailureCode.missing, name);
-        if (found.descriptor.kind != kind ||
-            (found.input != null) != (input != null)) {
-          throw const StreamFailure(
-            StreamFailureCode.invalidArgument,
-            'the stream word has a different interaction type',
-          );
-        }
-        if (!mayRead(by, name)) {
-          throw StreamFailure(
-            StreamFailureCode.notPermitted,
-            '$by may not subscribe to $name',
-          );
-        }
-        if (found.whyNot?.call() case final why?) {
-          throw StreamFailure(StreamFailureCode.unavailable, why);
-        }
-        Kept admitted;
-        try {
-          admitted = _admitParams(found.params, params);
-        } on Object catch (e) {
-          throw StreamFailure(StreamFailureCode.invalidArgument, '$e');
-        }
-        // Availability and serializers are user code: they may withdraw an owner.
-        if (_disposing || !identical(_streams[name], found)) {
-          throw const StreamFailure(
-            StreamFailureCode.unavailable,
-            'the stream owner was withdrawn during admission',
-          );
-        }
-        if (!mayRead(by, name)) {
-          throw StreamFailure(
-            StreamFailureCode.notPermitted,
-            '$by may not use $name',
-          );
-        }
-        final reader = by.owner.isEmpty ? by : Principal(by.kind, by.id);
-        final active = _streamReaders.putIfAbsent(reader, () => {});
-        if (bounds.subscriptions case final max? when active.length >= max) {
-          if (active.isEmpty) _streamReaders.remove(reader);
-          throw const StreamFailure(
-            StreamFailureCode.resourceExhausted,
-            'too many active stream subscriptions',
-          );
-        }
-        entry = found;
-        active.add(lease);
-        found.open.add(lease);
-        registered = true;
-        cancelled = cancel?.onCancel(() => lease.token.cancel());
+        observation = current;
+        final (found, admitted) = _admitStream(
+          name,
+          params,
+          by,
+          kind: kind,
+          hasInput: input != null,
+        );
+        reservation = _reserveStream(
+          found,
+          lease,
+          by.whole,
+          bounds.subscriptions,
+        );
+        cancelled = cancel?.onCancel(lease.token.cancel);
         if (lease.token.isCancelled) throw lease.failure;
         _streamLeases[id] = lease;
         _warnAccess(
@@ -227,89 +325,28 @@ extension RegistryStreams on Registry {
           by,
           AccessOperation.openStream,
           id: id,
-          cause: observation!.cause,
+          cause: current.cause,
         );
         usedBy(name, by);
         use = _uses.listening(name, by);
-        _converse(id, name, observation!.cause);
-        observation!.open();
+        _converse(id, name, current.cause);
+        current.open();
         if (lease.token.isCancelled) throw lease.failure;
         final call = StreamCall(
           id,
           found.descriptor.name,
           admitted,
-          observation!.cause,
+          current.cause,
           lease.token,
-          traceparent: observation!.span.traceparent,
+          traceparent: current.span.traceparent,
           itemShape: found.item,
           kind: kind,
           inputShape: found.input,
           input: input == null
               ? null
-              : boundedStream<Object?>(
-                  () => input.map((v) {
-                    try {
-                      final value =
-                          inputShape == null ||
-                              identical(inputShape, found.input)
-                          ? v
-                          : found.input!.fromJson(inputShape.toJson(v));
-                      return found.input!.check(value);
-                    } on Object catch (e) {
-                      throw StreamFailure(
-                        StreamFailureCode.invalidArgument,
-                        '$e',
-                      );
-                    }
-                  }),
-                  pauseSource: true,
-                  limits: bounds,
-                  stats: inputStats,
-                  weigh: (v) => jsonWeight(found.input!.toJson(v)),
-                  cancel: lease.token,
-                  onClosed: (_, _, error) {
-                    if (error != null) {
-                      lease.end(
-                        error is StreamFailure
-                            ? error
-                            : StreamFailure(StreamFailureCode.failed, '$error'),
-                      );
-                    }
-                  },
-                ),
+              : found.bindInput(input, inputShape, lease, bounds, inputStats),
         );
-        var count = 0;
-        final result = found.handler(call).map((value) {
-          try {
-            if (kind == 'clientStream' && ++count > 1) {
-              throw const StreamFailure(
-                StreamFailureCode.invalidArgument,
-                'a client stream returns exactly one result',
-              );
-            }
-            final checked = found.item.check(value);
-            if (identical(itemShape, found.item)) return checked as T;
-            return itemShape.fromJson(found.item.toJson(checked));
-          } on Object catch (e) {
-            throw StreamFailure(StreamFailureCode.invalidArgument, '$e');
-          }
-        });
-        if (kind != 'clientStream') return result;
-        return result.transform(
-          StreamTransformer.fromHandlers(
-            handleDone: (sink) {
-              if (count == 0) {
-                sink.addError(
-                  const StreamFailure(
-                    StreamFailureCode.invalidArgument,
-                    'a client stream ended without its result',
-                  ),
-                );
-              }
-              sink.close();
-            },
-          ),
-        );
+        return found.serve(call, itemShape);
       },
       limits: bounds,
       stats: outputStats,
@@ -319,13 +356,10 @@ extension RegistryStreams on Registry {
       cancelFailure: () => lease.failure,
       onClosed: (items, bytes, error) {
         cancelled?.dispose();
-        if (registered) {
+        if (reservation != null) {
           _streamLeases.remove(id);
-          final reader = by.owner.isEmpty ? by : Principal(by.kind, by.id);
-          final active = _streamReaders[reader];
-          active?.remove(lease);
-          if (active?.isEmpty ?? false) _streamReaders.remove(reader);
-          entry?.open.remove(lease);
+          reservation?.dispose();
+          reservation = null;
         }
         use?.dispose();
         use = null;

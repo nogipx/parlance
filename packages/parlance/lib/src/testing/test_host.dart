@@ -6,6 +6,7 @@ import 'dart:async';
 import 'package:clock/clock.dart';
 import 'package:rpc_dart/rpc_dart.dart';
 
+import '../host.dart';
 import '../participant/local.dart';
 import '../participant/owner.dart' show IOwner, OwnerGroup;
 import '../participant/participant.dart';
@@ -17,7 +18,6 @@ import '../registry/registry.dart';
 import '../registry/words.dart';
 import '../remote/participant.dart';
 import '../remote/session.dart';
-import '../host.dart';
 
 /// A registry for a test, what happened in it, and stand-ins for the
 /// modules the test leaves out (SPEC §24).

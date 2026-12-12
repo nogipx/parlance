@@ -6,13 +6,13 @@ import 'package:clock/clock.dart' as clock_zone;
 import 'package:clock/clock.dart' show Clock;
 import 'package:rpc_dart/rpc_dart.dart';
 
-import '../participant/owner.dart';
 import '../participant/cleanup.dart';
+import '../participant/owner.dart';
 import '../participant/participant.dart';
-import '../participant/state_events.dart';
 import '../participant/serving.dart';
-import '../registry/cancellation.dart' show untilCancelled;
+import '../participant/state_events.dart';
 import '../registry/address.dart';
+import '../registry/cancellation.dart' show untilCancelled;
 import '../registry/cause.dart';
 import '../registry/compat.dart';
 import '../registry/descriptors.dart';
@@ -21,20 +21,20 @@ import '../registry/json.dart';
 import '../registry/messages.dart';
 import '../registry/registry.dart';
 import '../registry/shapes.dart';
+import '../registry/streams.dart';
 import '../registry/words.dart';
 import '../view/mirror_view.dart';
 import '../view/view.dart' show wordStatusChanges;
 import 'built.dart';
-import 'contract.dart';
 import 'client.dart';
-import 'mirror.dart';
+import 'contract.dart';
 import 'data_streams.dart';
-import '../registry/streams.dart';
+import 'mirror.dart';
 
 part 'participant_errors.dart';
-part 'participant_words.dart';
 part 'participant_owner.dart';
 part 'participant_streams.dart';
+part 'participant_words.dart';
 
 /// A participant across a connection (SPEC §22.4): the same
 /// [IParticipant] a part has in the host's process, over its session.
@@ -974,7 +974,7 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
     }
     final c = _as(cause, as);
     // A query's handler may ask another query, never call a command.
-    if (answeringQuery() != null && !_isQuery(command)) {
+    if (answeringQuery() != null && !_mirror.isQuery(command)) {
       refuseInQuery('call $command');
     }
     final callId = id ?? newId();
@@ -1008,15 +1008,6 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
       await _mirror.reach(epoch, seq);
     }
     return r.result;
-  }
-
-  /// Whether [command] is a query, as the catalog says.
-  bool _isQuery(String command) {
-    final name = command;
-    for (final d in _mirror.catalog['descriptors'] as List? ?? const []) {
-      if (d case {'name': final n, 'is': 'query'} when n == name) return true;
-    }
-    return false;
   }
 
   @override

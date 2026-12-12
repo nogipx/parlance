@@ -1,4 +1,3 @@
-import 'registry/address.dart';
 import 'package:clock/clock.dart' show Clock;
 import 'package:rpc_dart/rpc_dart.dart'
     show IRpcInterceptor, RpcClientConnection, RpcPeerEndpoint;
@@ -6,6 +5,7 @@ import 'package:rpc_dart/rpc_dart.dart'
 import 'participant/local.dart';
 import 'participant/owner.dart' show IOwner;
 import 'participant/participant.dart';
+import 'registry/address.dart';
 import 'registry/cause.dart';
 import 'registry/registry.dart';
 import 'registry/words.dart' show WordSet;

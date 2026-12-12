@@ -1,22 +1,22 @@
-import '../registry/access.dart';
-import '../registry/address.dart';
 import 'dart:async';
 
 import 'package:rpc_dart/rpc_dart.dart';
 
 import '../participant/local.dart';
 import '../participant/participant.dart';
+import '../registry/access.dart';
+import '../registry/address.dart';
 import '../registry/cause.dart';
 import '../registry/descriptors.dart';
 import '../registry/ids.dart';
 import '../registry/json.dart' show jsonWeight;
 import '../registry/messages.dart';
 import '../registry/registry.dart';
+import '../registry/shapes.dart';
+import '../registry/streams.dart';
 import '../registry/types.dart';
 import 'contract.dart';
 import 'data_streams.dart';
-import '../registry/streams.dart';
-import '../registry/shapes.dart';
 
 part 'session_feed.dart';
 
@@ -605,6 +605,11 @@ final class RemoteSession extends ParlanceContractPeer
   Set<String>? _askedFacts;
   StreamSubscription<CatalogChange>? _catalogCarry;
 
+  List<Map<String, Object?>> _stateValues(String name) => [
+    for (final entry in registry.readAll(name).entries)
+      {'key': ?entry.key, 'value': entry.value},
+  ];
+
   /// Sets what the feeds carry from the names subscribed to, as the
   /// catalog has them now, and sends the values of the states they carry
   /// now and did not. [told]: for a subscription, which says its number
@@ -616,35 +621,25 @@ final class RemoteSession extends ParlanceContractPeer
     final states = _askedStates?.where(_reads).toSet();
     final facts = _askedFacts?.where(_reads).toSet();
     _listenTo({...?states, ...?facts});
-    final before = _stateFilter;
-    final now = states;
-    final heard = facts;
-    final same = _sameSet(before, now) && _sameSet(_factFilter, heard);
-    _stateFilter = now;
-    _factFilter = heard;
-    if (!told && same) return;
-    // The states the feeds carry now and did not: their values, so a copy
-    // has them from here on, as the ticks after keep them.
-    final visible = (now ?? _stateNames().toSet()).where(_reads).toSet();
-    final added = refresh
-        ? visible.difference(_readableStates)
-        : before == null
+    final previousStates = _stateFilter;
+    final unchanged =
+        _sameSet(previousStates, states) && _sameSet(_factFilter, facts);
+    _stateFilter = states;
+    _factFilter = facts;
+    if (!told && unchanged) return;
+
+    // A null filter means all states. A policy refresh compares against
+    // what the reader could actually see before the change.
+    final visible = (states ?? _stateNames().toSet()).where(_reads).toSet();
+    final previous = refresh ? _readableStates : previousStates;
+    final added = previous == null
         ? const <String>[]
-        : [
-            for (final name in visible)
-              if (!before.contains(name)) name,
-          ];
+        : visible.difference(previous);
     _readableStates = visible;
     final item = WireFeedItem('values', {
       'subscription': subscription,
-      'states': {
-        for (final name in added)
-          name: [
-            for (final v in registry.readAll(name).entries)
-              {'key': ?v.key, 'value': v.value},
-          ],
-      },
-      'keep': ?(refresh ? visible.toList() : now?.toList()),
+      'states': {for (final name in added) name: _stateValues(name)},
+      'keep': ?(refresh ? visible : states)?.toList(),
     });
     for (final f in _feeds) {
       if (f.listened) f.send(item);

@@ -1,5 +1,6 @@
-import 'address.dart';
 import 'dart:math';
+
+import 'address.dart';
 
 /// A plain source: an id must be unique, not secret. `Random.secure()`
 /// costs 3-6 times as much per id (every write takes one) and is missing

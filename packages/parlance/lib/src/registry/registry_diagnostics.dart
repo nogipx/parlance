@@ -35,7 +35,7 @@ extension RegistryDiagnostics on Registry {
     } else if (_recentById[id] case final f?) {
       found = JournalFact(f, epoch: epoch, n: 0);
     } else {
-      for (final tick in _retained.toList().reversed) {
+      for (final tick in _newestTicksFirst) {
         for (final c in tick.changes.reversed) {
           if (c.id == id) {
             found = JournalWrite(c, epoch: epoch, n: 0);
@@ -154,7 +154,7 @@ extension RegistryDiagnostics on Registry {
     final result = <StateChange>[];
     final max = count.clamp(0, limits.retainTicks);
     if (max == 0) return result;
-    for (final tick in _retained.toList().reversed) {
+    for (final tick in _newestTicksFirst) {
       for (final change in tick.changes.reversed) {
         if (change.state == state && change.key == key) {
           result.add(change);
