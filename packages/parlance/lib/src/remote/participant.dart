@@ -9,6 +9,7 @@ import 'package:rpc_dart/rpc_dart.dart';
 import '../participant/owner.dart';
 import '../participant/cleanup.dart';
 import '../participant/participant.dart';
+import '../participant/state_events.dart';
 import '../participant/serving.dart';
 import '../registry/cancellation.dart' show untilCancelled;
 import '../registry/address.dart';
@@ -821,6 +822,20 @@ final class RemoteParticipant implements IRawParticipant, IRemoteParticipant {
   /// The catalog as its feed last told it ([describe] asks the host anew):
   /// for a screen that draws labels and entities as they are now.
   Map<String, Object?> get catalog => _mirror.catalog;
+
+  @override
+  Stream<StateEvent<T>> watchEvents<T>(
+    String state,
+    Shape<T> shape, {
+    String? key,
+  }) => observeState(
+    this,
+    state,
+    shape,
+    key,
+    sequence: () => _mirror.seq,
+    subscribe: (add, close) => _view.observe(state, add, close),
+  );
 
   @override
   Stream<Object?> watch(String state, {String? key}) {

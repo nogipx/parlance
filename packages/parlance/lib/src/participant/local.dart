@@ -1,6 +1,9 @@
 // Internal to the library: what these files show is not a promise
 // Documented surface lives in schema.dart and app.dart.
 // ignore_for_file: public_member_api_docs
+import 'dart:async';
+import '../registry/access.dart' show AccessOperation;
+import 'state_events.dart';
 import 'package:clock/clock.dart' show Clock;
 
 import '../registry/address.dart';
@@ -375,6 +378,41 @@ final class LocalParticipant implements IRawParticipant {
 
   @override
   Stream<void> get catalogChanges => _r.catalogChanges.map((_) {});
+
+  @override
+  Stream<StateEvent<T>> watchEvents<T>(
+    String state,
+    Shape<T> shape, {
+    String? key,
+  }) => observeState(
+    this,
+    state,
+    shape,
+    key,
+    sequence: () => _r.seq,
+    subscribe: (add, close) {
+      _r.checkRead(
+        who,
+        state,
+        operation: AccessOperation.subscribe,
+        cause: inReplyAs(who),
+      );
+      final ticks = _r.ticks.listen(add, onDone: close);
+      final policy = _r.accessUpdatesFor(who).listen((words) {
+        if (words.contains(state)) add(null);
+      });
+      final catalog = _r.catalogChanges.listen((change) {
+        if (change case DescriptorRemoved(
+          :final descriptor,
+        ) when descriptor.name == state) {
+          add(null);
+        }
+      });
+      return () async {
+        await Future.wait([ticks.cancel(), policy.cancel(), catalog.cancel()]);
+      };
+    },
+  );
 
   @override
   Stream<Object?> watch(String state, {String? key}) =>

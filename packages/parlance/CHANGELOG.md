@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.3
+
+- Add `IRawParticipant.watchEvents` to the tools API. Local and remote state observers receive each write with its identity and cause, separate from snapshots.
+
 ## 0.4.2
 
 - Allow a host to reserve principal identities and require its registration authority for local participants and remote sessions.

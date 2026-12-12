@@ -32,6 +32,10 @@ final class RegistryMirror {
   ParlanceClient? _client;
   StreamSubscription<RemoteFeed>? _sub;
   bool _synced = false;
+  // Internal observers capture policy and snapshot values at feed application
+  // time. Application listeners are always notified asynchronously.
+  final _observations = StreamController<Tick?>.broadcast(sync: true);
+  Stream<Tick?> get observations => _observations.stream;
   final StreamController<Tick> _ticks = StreamController.broadcast();
   final StreamController<void> _changes = StreamController.broadcast();
   final StreamController<void> _catalogChanges = StreamController.broadcast();
@@ -187,6 +191,7 @@ final class RegistryMirror {
 
   void _lost() {
     _synced = false;
+    _observations.add(null);
     _changes.add(null);
   }
 
@@ -364,11 +369,13 @@ final class RegistryMirror {
           if (!_closed.contains(e.key)) _states[e.key] = {...e.value};
         }
     }
+    _observations.add(item is RemoteTick ? item.tick : null);
     _changes.add(null);
   }
 
   Future<void> dispose() async {
     await _sub?.cancel();
+    await _observations.close();
     await _ticks.close();
     await _changes.close();
     await _catalogChanges.close();

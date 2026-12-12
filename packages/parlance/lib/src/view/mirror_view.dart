@@ -125,6 +125,19 @@ final class MirrorView implements IRegistryView {
     return values;
   }
 
+  Future<void> Function() observe(
+    String state,
+    void Function(Tick?) add,
+    void Function() close,
+  ) {
+    final sub = mirror.observations.listen(add, onDone: close);
+    _want(_states, {state}, 1);
+    return () {
+      _want(_states, {state}, -1);
+      return sub.cancel();
+    };
+  }
+
   @override
   Stream<void> changes(Set<String> states) {
     late StreamController<void> out;

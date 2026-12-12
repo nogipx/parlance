@@ -22,6 +22,10 @@ import 'owner.dart';
 part 'addressed_words.dart';
 part 'targets.dart';
 
+/// A state snapshot (null id and cause) or a committed write with its identity.
+/// A null value clears the baseline, including on loss of access.
+typedef StateEvent<T> = ({T? value, String? id, Cause? cause});
+
 /// A participant asked for what it may not do: a word outside its
 /// vocabularies, a right it lacks, an act as someone else (SPEC §22.2).
 final class NotPermitted extends StateError {
@@ -256,6 +260,14 @@ abstract interface class IRawParticipant
   /// The value of [state] (of [key]) now, then on every change; null
   /// alone when [who] may not read it.
   Stream<Object?> watch(String state, {String? key});
+
+  /// Observe the initial snapshot and individual committed writes. Fresh
+  /// snapshots after resubscription or access changes have no message id.
+  Stream<StateEvent<T>> watchEvents<T>(
+    String state,
+    Shape<T> shape, {
+    String? key,
+  });
 
   /// [watch] as [shape] has it (SPEC §18).
   Stream<T?> watchAs<T>(String state, Shape<T> shape, {String? key});

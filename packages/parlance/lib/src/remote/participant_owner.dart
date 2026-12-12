@@ -67,6 +67,13 @@ final class _OfOwner implements IRawParticipant {
   Stream<void> get catalogChanges => _root.catalogChanges;
 
   @override
+  Stream<StateEvent<T>> watchEvents<T>(
+    String state,
+    Shape<T> shape, {
+    String? key,
+  }) => _root.watchEvents(state, shape, key: key);
+
+  @override
   Stream<Object?> watch(String state, {String? key}) =>
       _root.watch(state, key: key);
 
