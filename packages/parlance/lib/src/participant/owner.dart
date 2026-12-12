@@ -79,33 +79,31 @@ final class _Core {
   _Core(this.type);
 
   static final Expando<_Core> _all = Expando('owner');
-  static _Core of(IOwner o) => _all[o] ??= _Core(o.runtimeType);
 
-  /// The owners attached, by the participant each speaks through: told
-  /// when a handler there answered.
+  /// Owners to notify when a handler on their participant finishes.
   static final Expando<List<_Core>> _ofParticipant = Expando('owners');
 
   final Type type;
 
-  /// The vocabulary its words are in, as its base said it ([IOwner.made]):
-  /// held to the participant's before anything is defined, and the owner
-  /// name it speaks as; null for an owner that never said it.
+  /// Vocabulary supplied by [IOwner.made] and checked before registration.
   WordSet? words;
+
   final _Handles handles = _Handles();
   IParticipant? participant;
   OwnerGroup? group;
+
   void Function(IParticipant p)? define;
   void Function()? write;
   final List<void Function()> follows = [];
 
-  /// What waits for it to be attached, in order; null once it is.
+  // Attachment drains callbacks in registration order and clears the queue.
   List<void Function(IParticipant p)>? _due = [];
 
-  /// Whether it was synced once, after it was attached.
   bool synced = false;
-
-  /// Whether it was withdrawn: an owner is attached once.
   bool withdrawn = false;
+  bool _availabilityScheduled = false;
+
+  static _Core of(IOwner o) => _all[o] ??= _Core(o.runtimeType);
 
   void whenAttached(void Function(IParticipant p) f) {
     if (withdrawn) throw StateError('$type was withdrawn');
@@ -167,16 +165,12 @@ final class _Core {
     moved();
   }
 
-  bool _movedDue = false;
-
-  /// What it keeps elsewhere may have moved (a handler answered, it heard
-  /// something, it followed its model): its commands' checks are asked again,
-  /// once in a turn, and what changed is told. No owner says so itself.
+  /// Coalesces availability checks into one microtask after owner state changes.
   void moved() {
-    if (_movedDue || participant == null) return;
-    _movedDue = true;
+    if (_availabilityScheduled || participant == null) return;
+    _availabilityScheduled = true;
     scheduleMicrotask(() {
-      _movedDue = false;
+      _availabilityScheduled = false;
       final p = participant;
       if (group == null || p == null) return;
       p.raw.whyNotMayHaveChanged();
@@ -405,8 +399,13 @@ final class OwnerGroup {
   /// withdrawn with it.
   OwnerGroup(this.participant);
 
+  /// How many groups' syncs are due and have not run, in this isolate:
+  /// what a participant's `settle` waits for.
+  static int _pending = 0;
+
   /// The participant they are of.
   final IParticipant participant;
+
   final Map<IOwner, _Core> _cores = {};
   final Set<_Core> _dirty = {};
   bool _disposed = false;
@@ -504,10 +503,6 @@ final class OwnerGroup {
     _cores.removeWhere((_, x) => identical(x, c));
     _dirty.remove(c);
   }
-
-  /// How many groups' syncs are due and have not run, in this isolate:
-  /// what a participant's `settle` waits for.
-  static int _pending = 0;
 
   /// Completes once no owner's sync is due: those told of a change in the
   /// turns before have written.

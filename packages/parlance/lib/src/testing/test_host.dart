@@ -37,12 +37,34 @@ final class TestHost {
   }
 
   TestHost._(this._host, this.errors) {
-    _ticks = registry.ticks.listen(ticks.add);
-    _calls = registry.calls.listen(calls.add);
+    _tickSubscription = registry.ticks.listen(ticks.add);
+    _callSubscription = registry.calls.listen(calls.add);
   }
 
   /// The host the test runs, as `main` would make it.
   final Host _host;
+
+  /// Every tick committed, in order, once [settle] has let them come.
+  final List<Tick> ticks = [];
+
+  /// Every finished call, in order, once [settle] has let them come.
+  final List<CallRecord> calls = [];
+
+  /// What went to the registry's error sink: a guard that threw, a
+  /// listener that failed. A test that expects none says
+  /// `expect(host.errors, isEmpty)`.
+  final List<Object> errors;
+
+  late final StreamSubscription<Tick> _tickSubscription;
+  late final StreamSubscription<CallRecord> _callSubscription;
+
+  final Map<(Principal, String), LocalParticipant> _standIns = {};
+  final List<IParticipant> _modules = [];
+  final List<IRemoteSession> _sessions = [];
+
+  final List<RpcPeerEndpoint> _hosts = [];
+  final List<IRemoteParticipant> _remotes = [];
+  final List<RpcClientConnection> _connections = [];
 
   /// Its registry, for what the test reads back.
   Registry get registry => _host.registry;
@@ -62,26 +84,6 @@ final class TestHost {
 
   void clearParticipantAccess(Principal who) =>
       _host.clearParticipantAccess(who);
-
-  /// Every tick committed, in order, once [settle] has let them come.
-  final List<Tick> ticks = [];
-
-  /// Every finished call, in order, once [settle] has let them come.
-  final List<CallRecord> calls = [];
-
-  /// What went to the registry's error sink: a guard that threw, a
-  /// listener that failed. A test that expects none says
-  /// `expect(host.errors, isEmpty)`.
-  final List<Object> errors;
-
-  late final StreamSubscription<Tick> _ticks;
-  late final StreamSubscription<CallRecord> _calls;
-  final Map<(Principal, String), LocalParticipant> _standIns = {};
-  final List<IParticipant> _modules = [];
-  final List<IRemoteSession> _sessions = [];
-  final List<RpcPeerEndpoint> _hosts = [];
-  final List<IRemoteParticipant> _remotes = [];
-  final List<RpcClientConnection> _connections = [];
 
   /// A participant for the module under test, its [owners] attached, as
   /// `main` would make it.
@@ -290,8 +292,8 @@ final class TestHost {
     for (final p in _standIns.values) {
       p.dispose();
     }
-    await _ticks.cancel();
-    await _calls.cancel();
+    await _tickSubscription.cancel();
+    await _callSubscription.cancel();
     await _host.dispose();
   }
 }

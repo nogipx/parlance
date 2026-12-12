@@ -38,6 +38,12 @@ part 'registry_stream_observations.dart';
 part 'registry_streams.dart';
 part 'registry_words.dart';
 
+typedef _AccessUpdate = ({Principal? who, Set<String> words});
+typedef _AvailabilitySnapshot = ({int seq, int moved, Map<String, String> why});
+typedef _ConversationOrigin = ({String conversation, Origin origin});
+typedef _WatcherCursors = Map<StreamController<Object?>, int>;
+typedef _WatchProjection = Object? Function(StateChange);
+
 /// How much a host keeps of what passed (SPEC §14): what it still answers
 /// a retry, a feed catching up and `recent` from. The defaults suit an
 /// app; a phone may keep less.
@@ -118,6 +124,12 @@ final class Registry {
     _hub = LocalHub(onCommit: _committed);
   }
 
+  /// Maximum number of word schemas tracked per principal.
+  static const builtPerPrincipal = BuiltAgainst.perPrincipal;
+
+  /// Maximum number of schema fingerprints cached across principals (SPEC §25.4).
+  static const knownSchemas = BuiltAgainst.knownSchemas;
+
   /// Commits every state value and fact of the registry (SPEC §7, §21).
   late final LocalHub _hub;
 
@@ -131,16 +143,35 @@ final class Registry {
   /// when the registry was made, unless given.
   final Clock clock;
 
+  final ErrorSink _onError;
+
+  /// Parent scope for call, tick, catalog and access logging (SPEC §9.2).
+  /// Defaults to [LogScope.noop].
+  final LogScope log;
+
+  final LogScope _accessLog;
+  final LogScope _callLog;
+  final LogScope _tickLog;
+  final LogScope _catalogLog;
+
+  /// Whether it has a log to keep spans and traces for.
+  final bool _traced;
+
+  // Access policy
   final Map<String, WordAccess> _wordAccess = {};
   final Map<Principal, Map<String, WordRole>> _participantAccess = {};
   final Map<Principal, _ReaderRevisions> _activeReaders = {};
   final Map<String, int> _accessRevisions = {};
   int _policySerial = 0;
+
   final ListQueue<_PolicyChange> _policyHistory = ListQueue();
   int _policyBytes = 0;
   int _forgottenPolicySeq = -1;
   int _forgottenRevision = 0;
+
   final _grants = StreamController<_PolicyChange>.broadcast(sync: true);
+  final _accessChanges = StreamController<_AccessUpdate>.broadcast(sync: true);
+  final _accessWarnings = StreamController<AccessWarning>.broadcast();
 
   /// Monotonic policy revision for this canonical word, including cleared rules.
   int accessRevision(String word, {Principal? by}) {
@@ -150,12 +181,6 @@ final class Registry {
     final reader = _activeReaders[by.whole] ?? _recoverRevisions(by.whole);
     return reader.revisionOf(word, publisher);
   }
-
-  final StreamController<({Principal? who, Set<String> words})> _accessChanges =
-      StreamController.broadcast(sync: true);
-  final StreamController<AccessWarning> _accessWarnings =
-      StreamController.broadcast();
-  final Map<String, StreamLease> _streamLeases = {};
 
   /// Effective access changed for this canonical address; emitted synchronously.
   Stream<String> get accessChanges =>
@@ -178,22 +203,6 @@ final class Registry {
     out.onCancel = sub.cancel;
   }, isBroadcast: true);
 
-  final ErrorSink _onError;
-  final LogScope _accessLog;
-
-  /// Where the registry logs (SPEC §9.2): a span for every call its
-  /// handler serves, whatever the level, and refusals, ticks, the
-  /// catalog's changes and errors, by level. `LogScope.noop` unless given:
-  /// then nothing is logged, and nothing of it is made. Its parts log as
-  /// its children: `calls`, `ticks`, `catalog`.
-  final LogScope log;
-  final LogScope _callLog;
-  final LogScope _tickLog;
-  final LogScope _catalogLog;
-
-  /// Whether it has a log to keep spans and traces for.
-  final bool _traced;
-
   static ErrorSink _logged(LogScope? log, ErrorSink sink) =>
       log == null || identical(log, LogScope.noop)
       ? sink
@@ -202,23 +211,39 @@ final class Registry {
           sink(e, s);
         };
 
-  /// The seq of the last commit.
+  /// Sequence number of the latest commit.
   int get seq => _hub.seq;
 
-  // --- Catalog ---------------------------------------------------------------
+  // --- Catalog and active streams --------------------------------------------
 
   final Map<String, _StateEntry> _states = {};
   final Map<String, _CommandEntry> _commands = {};
   final Map<String, _FactEntry> _facts = {};
   final Map<String, _StreamEntry> _streams = {};
+
   final Map<Principal, Set<StreamLease>> _streamReaders = {};
-
+  final Map<String, StreamLease> _streamLeases = {};
   final Map<String, _StreamObservation> _activeStreams = {};
-  final StreamController<StreamEvent> _streamEvents =
-      StreamController.broadcast(sync: true);
 
+  final _streamEvents = StreamController<StreamEvent>.broadcast(sync: true);
   final Queue<StreamEvent> _pendingStreamEvents = Queue();
   bool _emittingStreamEvent = false;
+
+  // Index local objects by identity, even when a name is reused.
+  final Map<Object, String> _names = Map.identity();
+  final Map<Object, Shape<Object?>> _shapeOf = Map.identity();
+
+  final _catalog = StreamController<CatalogChange>.broadcast();
+  final _availability = StreamController<String>.broadcast();
+
+  // Availability can change without a tick, e.g. after a catalog update.
+  int _availabilityMoved = 0;
+
+  // All feeds share one check per tick and availability revision.
+  _AvailabilitySnapshot? _unavailableNow;
+
+  // A state withdrawn inside a batch stays alive until its removals commit.
+  final Set<LocalKeyedState<String?, Object?>> _retired = Set.identity();
 
   void _emitStreamEvent(StreamEvent event) {
     if (_streamEvents.isClosed) return;
@@ -281,13 +306,6 @@ final class Registry {
     out.onCancel = subscription.cancel;
   }, isBroadcast: true);
 
-  /// The word each local state and fact holds.
-  final Map<Object, String> _names = Map.identity();
-
-  /// The shape each local state and fact keeps its values by.
-  final Map<Object, Shape<Object?>> _shapeOf = Map.identity();
-  final StreamController<CatalogChange> _catalog = StreamController.broadcast();
-
   void _announce(CatalogChange c) {
     _availabilityMoved++;
     switch (c) {
@@ -337,17 +355,6 @@ final class Registry {
 
   /// Word additions, removals and access changes, in order.
   Stream<CatalogChange> get catalogChanges => _catalog.stream;
-
-  final StreamController<String> _availability = StreamController.broadcast();
-
-  /// Bumped whenever what the commands' checks answer may change but for
-  /// a tick: the catalog changed, or an owner said a check would answer
-  /// otherwise.
-  int _availabilityMoved = 0;
-
-  /// What `unavailable` answered, at which seq and move: every feed asks
-  /// it after every tick, and the checks are asked once for all of them.
-  ({int seq, int moved, Map<String, String> why})? _unavailableNow;
 
   /// Commands whose whyNot would answer otherwise now, though
   /// no tick says so: an owner across a connection told it, or one whose
@@ -453,10 +460,6 @@ final class Registry {
     }
   }
 
-  /// The local states of words that went inside a batch: their removals commit
-  /// with it, then they go.
-  final Set<LocalKeyedState<String?, Object?>> _retired = Set.identity();
-
   void _retire(LocalKeyedState<String?, Object?> local) {
     local.close();
     _names.remove(local);
@@ -507,7 +510,7 @@ final class Registry {
 
   // --- Ticks -----------------------------------------------------------------
 
-  final StreamController<Tick> _ticks = StreamController.broadcast();
+  final _ticks = StreamController<Tick>.broadcast();
 
   /// The weight of each value held now, by its state and key: what the
   /// change that replaces it weighed when it came.
@@ -515,14 +518,18 @@ final class Registry {
 
   final ListQueue<({Tick tick, int bytes})> _retained = ListQueue();
   int _retainedBytes = 0;
-  Iterable<Tick> get _retainedTicks => _retained.map((entry) => entry.tick);
-  Iterable<Tick> get _newestTicksFirst => _retainedTicks.toList().reversed;
 
   final Map<String, _RecentFacts> _recent = {};
 
   /// The facts [_recent] keeps, by id: what a message follows from is
   /// found at once, however many facts are kept.
   final Map<String, FactMessage> _recentById = {};
+
+  // Distinguish evicted history from keys that were never written.
+  final Set<({String state, String? key})> _forgottenChanges = {};
+
+  Iterable<Tick> get _retainedTicks => _retained.map((entry) => entry.tick);
+  Iterable<Tick> get _newestTicksFirst => _retainedTicks.toList().reversed;
 
   /// Every commit, in seq order, delivered asynchronously.
   Stream<Tick> get ticks => _ticks.stream;
@@ -715,17 +722,12 @@ final class Registry {
 
   // --- Reading ---------------------------------------------------------------
 
-  /// Who watches which state (of which key), each with the seq it read
-  /// at: a change reaches only its exact state/key watchers, and only
-  /// those that read before it.
-  final Map<(String, String?), Map<StreamController<Object?>, int>> _watchers =
-      {};
+  // Each watcher receives changes after its own last read of this state and key.
+  final Map<(String, String?), _WatcherCursors> _watchers = {};
   StreamSubscription<Tick>? _watching;
 
-  /// What each watcher is told of a change it follows: its JSON, or the
-  /// value as the watcher's shape has it.
-  final Map<StreamController<Object?>, Object? Function(StateChange)> _tell =
-      Map.identity();
+  // Project each change into the representation requested by the watcher.
+  final Map<StreamController<Object?>, _WatchProjection> _tell = Map.identity();
 
   /// The registry was disposed: every watch ends.
   void _endWatchers() {
@@ -798,8 +800,8 @@ final class Registry {
   /// The conversation of each call and fact still remembered, and who set
   /// it going, by its id: what a cause made by hand, naming only its
   /// parent, is found in.
-  final LinkedHashMap<String, ({String conversation, Origin origin})>
-  _conversations = LinkedHashMap();
+  final LinkedHashMap<String, _ConversationOrigin> _conversations =
+      LinkedHashMap();
 
   void _converse(String id, String word, Cause cause) {
     _conversations[id] = (
@@ -888,14 +890,6 @@ final class Registry {
 
   // --- Built against --------------------------------------------------------
 
-  /// How many words one principal is told built against at most: past
-  /// them a peer's made-up names keep nothing.
-  static const builtPerPrincipal = BuiltAgainst.perPrincipal;
-
-  /// How many schemas it knows by fingerprint at most, the least recently
-  /// told going first (SPEC §25.4).
-  static const knownSchemas = BuiltAgainst.knownSchemas;
-
   late final BuiltAgainst _builtAgainst = BuiltAgainst(
     descriptorOf: (word) => descriptorOf(word),
     catalogLog: _catalogLog,
@@ -917,16 +911,26 @@ final class Registry {
   // --- Calls -----------------------------------------------------------------
 
   final LinkedHashMap<String, _SeenCall> _calls = LinkedHashMap();
+  final Map<String, _Guard> _guards = {};
+
+  final _records = StreamController<CallRecord>.broadcast();
+  final _starts = StreamController<CallStarted>.broadcast();
+
   late final CallTraces _trace = CallTraces(
     _callLog,
     on: _traced,
     keep: limits.retainTicks,
   );
-  final Map<String, _Guard> _guards = {};
-  final StreamController<CallRecord> _records = StreamController.broadcast();
-  final StreamController<CallStarted> _starts = StreamController.broadcast();
-
   late final Journaling _journal = Journaling(epoch: epoch, traces: _trace);
+
+  final Map<String, CallStarted> _running = {};
+  final Map<String, JournalDiagnostic> _pendingCalls = {};
+
+  final Queue<JournalDiagnostic> _diagnostics = Queue();
+  int _diagnosticBytes = 0;
+
+  final LinkedHashMap<String, CallRecord> _recentCalls = LinkedHashMap();
+  int _recentCallBytes = 0;
 
   /// What happened, at the level of use (SPEC §9.3): every call as it
   /// begins and as it ends, refused ones too, every fact said, and every
@@ -939,11 +943,6 @@ final class Registry {
   IHandle captureStateWrites(Iterable<String> words) =>
       Disposer(_journal.capture(words.toSet()));
 
-  final Map<String, CallStarted> _running = {};
-  final Map<String, JournalDiagnostic> _pendingCalls = {};
-  final Queue<JournalDiagnostic> _diagnostics = Queue();
-  int _diagnosticBytes = 0;
-
   /// Every finished call (SPEC §9).
   Stream<CallRecord> get calls => _records.stream;
 
@@ -955,17 +954,9 @@ final class Registry {
   /// too, until its handler ends.
   List<CallStarted> get running => List.unmodifiable(_running.values);
 
-  final LinkedHashMap<String, CallRecord> _recentCalls = LinkedHashMap();
-  int _recentCallBytes = 0;
-
   static int _callWeight(CallRecord r) =>
       jsonWeight(r.params) +
       (r.result is CallDone ? jsonWeight((r.result as CallDone).value) : 16);
-
-  // The pairs a dropped tick changed: what explain cannot find may be
-  // forgotten rather than never there. Names only; as many as states
-  // are ever written.
-  final Set<({String state, String? key})> _forgottenChanges = {};
 
   void _remember(CallRecord record) {
     // A late end takes the place of the record of its timeout.

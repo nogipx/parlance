@@ -36,15 +36,15 @@ final class Principal {
   String get selector =>
       '$kind${id.isEmpty ? '' : '/$id'}${owner.isEmpty ? '' : '@$owner'}';
 
-  /// What it is made of (SPEC §4). A kind and an owner's name are ours, as a word's
-  /// name is: lower-case letters and digits joined by `_` or `-`. An id may
-  /// come from outside: letters, digits, `.`, `-` and `_`, its case kept
-  /// (`idOf` makes one of any text). So `/` and `@` are only ever
-  /// separators, and every other sign is reserved.
+  // Kinds and owners are lowercase. External IDs preserve case and allow dots.
+  // Slash and @ remain reserved for selector boundaries (SPEC §4).
   static final RegExp _kind = RegExp(r'^[a-z][a-z0-9_-]*$');
   static final RegExp _owner = RegExp(r'^[a-z0-9][a-z0-9_-]*$');
   static final RegExp _id = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$');
   static final RegExp _outside = RegExp(r'[^A-Za-z0-9._-]+');
+
+  /// How an id [idOf] made ends.
+  static final RegExp _made = RegExp(r'\.[0-9a-f]{16}$');
 
   /// An id made of [text] from outside (a member's id, a device's name),
   /// by the rule Kubernetes and Helm name things by: a text that is one
@@ -64,9 +64,6 @@ final class Principal {
     final hash = sha256.convert(utf8.encode(text)).toString();
     return '$slug.${hash.substring(0, 16)}';
   }
-
-  /// How an id [idOf] made ends.
-  static final RegExp _made = RegExp(r'\.[0-9a-f]{16}$');
 
   /// The principal [selector] names: `kind[/id][@owner]`.
   factory Principal.parse(String selector) {

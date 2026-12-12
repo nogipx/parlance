@@ -13,6 +13,8 @@ import 'compat.dart';
 import 'descriptors.dart';
 import 'messages.dart';
 
+typedef _WordUseKey = (Principal, String);
+
 /// What each principal's code was built against, and where the words as
 /// they are now break it (SPEC §6.9, §25): the registry's diagnostics of
 /// compatibility. Nothing waits on it, nothing is refused by it; the
@@ -26,12 +28,10 @@ final class BuiltAgainst {
        _catalogLog = catalogLog,
        _traced = traced;
 
-  /// How many words one principal is told built against at most: past
-  /// them a peer's made-up names keep nothing.
+  /// Maximum number of distinct word schemas retained per principal.
   static const perPrincipal = 1024;
 
-  /// How many schemas it knows by fingerprint at most, the least recently
-  /// told going first (SPEC §25.4).
+  /// Capacity of the fingerprint cache (SPEC §25.4).
   static const knownSchemas = 4096;
 
   final Descriptor? Function(String word) _descriptorOf;
@@ -39,8 +39,7 @@ final class BuiltAgainst {
   final LogScope _catalogLog;
   final bool _traced;
 
-  /// The schemas told it, by fingerprint: a part tells a fingerprint
-  /// first, and its schema only when it is not known here.
+  // Clients send fingerprints first and supply only missing schemas.
   final LinkedHashMap<String, Object?> _known = LinkedHashMap();
 
   /// The words each principal's code was built against, by name as it
@@ -52,18 +51,14 @@ final class BuiltAgainst {
 
   /// Each word a principal was built against that breaks it now, and
   /// where, in the order found.
-  final Map<(Principal, String), List<WordBreak>> _mismatched = {};
-  final StreamController<Mismatch> _mismatches = StreamController.broadcast();
+  final Map<_WordUseKey, List<WordBreak>> _mismatched = {};
+  final _mismatches = StreamController<Mismatch>.broadcast();
 
-  /// The breaks a value written, said or answered met (SPEC §25.2): an
-  /// enum value or a variant a principal's code does not know, a field it
-  /// needs left out; by path, certain from then on, where they were only
-  /// possible.
-  final Map<(Principal, String), Set<String>> _met = {};
+  // Once an actual value violates a possible break, mark its path as confirmed.
+  final Map<_WordUseKey, Set<String>> _met = {};
 
-  /// The mismatches that a value may meet, by the word's name now: those
-  /// with a break in what the code reads that a value may never meet.
-  final Map<String, Set<(Principal, String)>> _open = {};
+  // Readers with unconfirmed compatibility issues, indexed by word.
+  final Map<String, Set<_WordUseKey>> _open = {};
 
   /// Every word a principal's code was built against that is defined
   /// otherwise now, saying where it breaks.

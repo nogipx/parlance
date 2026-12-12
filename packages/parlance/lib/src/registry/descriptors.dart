@@ -110,6 +110,10 @@ sealed class Descriptor {
   /// The word: `<vocabulary>.<name>`.
   final String name;
 
+  /// The host's own notes (labels, units, icons); the registry never reads
+  /// them.
+  final Map<String, Object?> meta;
+
   /// The interaction this publication supports.
   WordRole get role => switch (this) {
     StateDescriptor() => WordRole.state,
@@ -120,10 +124,6 @@ sealed class Descriptor {
     ClientStreamDescriptor() => WordRole.clientStream,
     BidiStreamDescriptor() => WordRole.bidiStream,
   };
-
-  /// The host's own notes (labels, units, icons); the registry never reads
-  /// them.
-  final Map<String, Object?> meta;
 
   /// Its JSON.
   Map<String, Object?> toJson();
@@ -404,6 +404,15 @@ sealed class DataStreamDescriptor extends Descriptor {
     };
   }
 
+  /// Parameters fixed for this subscription.
+  final RecordType params;
+
+  /// The type of one element.
+  final ValueType<Object?> type;
+
+  /// Who may subscribe; null means everyone.
+  final Callers? readers;
+
   /// Its atomic word kind in catalogs and compatibility schemas.
   String get kind;
 
@@ -414,14 +423,6 @@ sealed class DataStreamDescriptor extends Descriptor {
   DataStreamDescriptor withAccess(Callers access) =>
       DataStreamDescriptor.fromJson({...toJson(), 'readers': access.toJson()});
 
-  /// Parameters fixed for this subscription.
-  final RecordType params;
-
-  /// The type of one element.
-  final ValueType<Object?> type;
-
-  /// Who may subscribe; null means everyone.
-  final Callers? readers;
   @override
   Map<String, Object?> toJson() => {
     'is': kind,

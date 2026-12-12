@@ -65,11 +65,20 @@ final class StateChange {
   /// The key of a keyed state; null for an unkeyed one.
   final String? key;
 
-  /// The values as the registry keeps them, and the shape it keeps them
-  /// by; null: they are JSON.
+  /// The key (or the whole unkeyed value) is gone.
+  final bool removed;
+
+  /// Why it is so.
+  final Cause cause;
+
+  /// When it committed.
+  final DateTime at;
+
+  // Keep typed values until a reader requests JSON. A null shape means raw JSON.
   final Object? _value;
   final Object? _previous;
   final Shape<Object?>? _shape;
+
   Object? _valueJson = _unmade;
   Object? _previousJson = _unmade;
 
@@ -82,15 +91,6 @@ final class StateChange {
   Object? get previous => identical(_previousJson, _unmade)
       ? _previousJson = _jsonOf(_shape, _previous)
       : _previousJson;
-
-  /// The key (or the whole unkeyed value) is gone.
-  final bool removed;
-
-  /// Why it is so.
-  final Cause cause;
-
-  /// When it committed.
-  final DateTime at;
 
   /// Its JSON.
   Map<String, Object?> toJson({bool payloads = true}) => {
@@ -229,9 +229,16 @@ final class FactMessage {
   /// The word.
   final String fact;
 
+  /// Why it was said.
+  final Cause cause;
+
+  /// When it committed.
+  final DateTime at;
+
   /// The payload as the registry keeps it, and the shape it keeps it by;
   /// null: it is JSON.
   final Object? _payload;
+
   final Shape<Object?>? _shape;
   Object? _payloadJson = _unmade;
 
@@ -239,12 +246,6 @@ final class FactMessage {
   Object? get payload => identical(_payloadJson, _unmade)
       ? _payloadJson = _jsonOf(_shape, _payload)
       : _payloadJson;
-
-  /// Why it was said.
-  final Cause cause;
-
-  /// When it committed.
-  final DateTime at;
 
   /// Its JSON.
   Map<String, Object?> toJson({bool payloads = true}) => {
@@ -740,10 +741,6 @@ final class CallStarted {
 
   /// The command called.
   final String command;
-  final Kept _params;
-
-  /// Its params, as JSON.
-  Map<String, Object?> get params => _params.json! as Map<String, Object?>;
 
   /// Why it was called.
   final Cause cause;
@@ -753,6 +750,11 @@ final class CallStarted {
 
   /// The caller reused this ID after its deduplication record was evicted.
   final bool ambiguous;
+
+  final Kept _params;
+
+  /// Its params, as JSON.
+  Map<String, Object?> get params => _params.json! as Map<String, Object?>;
 
   /// Its JSON.
   Map<String, Object?> toJson({bool payloads = true}) => {
@@ -927,10 +929,6 @@ final class CallRecord {
 
   /// The command called.
   final String command;
-  final Kept _params;
-
-  /// Its params, as JSON.
-  Map<String, Object?> get params => _params.json! as Map<String, Object?>;
 
   /// Why it was called.
   final Cause cause;
@@ -956,6 +954,11 @@ final class CallRecord {
 
   /// When that earlier result was returned.
   final DateTime? repliedAt;
+
+  final Kept _params;
+
+  /// Its params, as JSON.
+  Map<String, Object?> get params => _params.json! as Map<String, Object?>;
 
   /// The handler ended after the deadline: the caller was answered
   /// `timedOut`, and this is how the call really ended.

@@ -14,14 +14,13 @@ final class _PolicyChange {
        next = next == null ? null : Callers(Map.unmodifiable(next.rules));
 
   final String word;
-  final int seq, revision;
+  final int seq;
+  final int revision;
   final Principal? who;
   final bool granted;
-  final Callers? before, next;
 
-  bool grants(Principal reader) => who != null
-      ? granted && who == reader.whole
-      : before?.allows(reader) == false && next?.allows(reader) != false;
+  final Callers? before;
+  final Callers? next;
 
   late final int bytes =
       96 +
@@ -29,6 +28,10 @@ final class _PolicyChange {
       2 * (who?.selector.length ?? 0) +
       (before == null ? 0 : jsonWeight(before!.toJson())) +
       (next == null ? 0 : jsonWeight(next!.toJson()));
+
+  bool grants(Principal reader) => who != null
+      ? granted && who == reader.whole
+      : before?.allows(reader) == false && next?.allows(reader) != false;
 }
 
 /// Revisions for values queued by live participants of the same principal.

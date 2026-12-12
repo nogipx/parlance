@@ -46,9 +46,11 @@ final class LocalHub {
   int _seq = 0;
   int _depth = 0;
   bool _committing = false;
+
   final LinkedHashMap<(_Member, Object?), _Write> _pending = LinkedHashMap();
   final List<_Say> _said = [];
-  final StreamController<LocalTick> _ticks = StreamController.broadcast();
+
+  final _ticks = StreamController<LocalTick>.broadcast();
 
   /// The seq of the last commit.
   int get seq => _seq;

@@ -139,7 +139,7 @@ final Expando<Map<(Principal, String), LocalParticipant>> _taken = Expando();
 /// The registry [p] speaks to: the package's own, for a session that
 /// serves [p] across a connection (`serve`); not exported, so a part given
 /// a participant never holds the registry.
-Registry registryOf(LocalParticipant p) => p._r;
+Registry registryOf(LocalParticipant p) => p._registry;
 
 /// [p]'s code, or the participant's across a connection that [p] stands
 /// for, was built against [schemas] (SPEC §6.9): held until [p] goes.
@@ -191,28 +191,15 @@ void mayServe(LocalParticipant p) {
 
 final class LocalParticipant implements IRawParticipant {
   LocalParticipant._(
-    this._r,
+    this._registry,
     this.who,
     this.vocabularyNames,
     this.rights,
     this.access, {
     LocalParticipant? parent,
   }) : _whole = parent,
-       _accessObserver = parent == null ? _r.observeAccess(who) : null,
-       _view = LocalView(_r, by: who, cause: () => inReplyAs(who));
-
-  /// The participant this one speaks for an owner of ([ofOwner]); null
-  /// for the whole.
-  final LocalParticipant? _whole;
-  final IHandle? _accessObserver;
-
-  final Map<String, LocalParticipant> _ofOwners = {};
-
-  @override
-  final WordAccess access;
-
-  final Registry _r;
-  final LocalView _view;
+       _accessObserver = parent == null ? _registry.observeAccess(who) : null,
+       _view = LocalView(_registry, by: who, cause: () => inReplyAs(who));
 
   @override
   final Principal who;
@@ -220,18 +207,33 @@ final class LocalParticipant implements IRawParticipant {
   @override
   final Set<String> vocabularyNames;
 
+  @override
+  final WordAccess access;
+
   /// What it may do beyond defining in its vocabularies.
   final ParticipantRights rights;
 
-  /// What it defined, registered and added, to withdraw on [dispose]: each
-  /// leaves it when withdrawn on its own.
+  final Registry _registry;
+  final LocalView _view;
+
+  /// Parent of an owner-specific participant, or null for the whole participant.
+  final LocalParticipant? _whole;
+
+  final IHandle? _accessObserver;
+  final Map<String, LocalParticipant> _ofOwners = {};
+  late final OwnerGroup _group = OwnerGroup(this);
+
+  // Handles still owned by this participant at disposal.
   final Set<IHandle> _handles = {};
 
-  /// The commands it defined: its guards judge their calls only.
+  // Track command ownership separately from stream ownership and availability checks.
   final Set<String> _commands = {};
+  final Set<String> _streams = {};
+  final Set<String> _availabilityChecks = {};
 
-  /// Its commands and queries with a whyNot.
-  final Set<String> _checked = {};
+  // Schema fingerprint and source package by word.
+  final Map<String, (String, String?)> _built = {};
+  final List<IHandle> _builtHandles = [];
 
   bool _disposed = false;
   bool _served = false;
@@ -240,7 +242,7 @@ final class LocalParticipant implements IRawParticipant {
   EndSession? _end;
 
   @override
-  Clock get clock => _r.clock;
+  Clock get clock => _registry.clock;
 
   void _live() {
     if (_disposed) throw StateError('participant $who is gone');
@@ -315,7 +317,7 @@ final class LocalParticipant implements IRawParticipant {
   LocalParticipant ofOwner(String name) {
     _live();
     return _ofOwners[name] ??= LocalParticipant._(
-      _r,
+      _registry,
       who.ofOwner(name),
       vocabularyNames,
       rights,
@@ -345,7 +347,7 @@ final class LocalParticipant implements IRawParticipant {
       _view.fetch(state, keep: keep);
 
   @override
-  Future<Map<String, Object?>> describe() async => _r.describeFor(who);
+  Future<Map<String, Object?>> describe() async => _registry.describeFor(who);
 
   @override
   Future<Explanation> explain(
@@ -353,7 +355,7 @@ final class LocalParticipant implements IRawParticipant {
     String? key,
     int historyCount = 0,
   }) async {
-    if (!_r.checkRead(
+    if (!_registry.checkRead(
       who,
       state,
       asRole: WordRole.state,
@@ -361,24 +363,29 @@ final class LocalParticipant implements IRawParticipant {
     )) {
       throw NotPermitted('$who may not read $state');
     }
-    _r.usedBy(state, who);
-    return _r.explain(state, key: key, by: who, historyCount: historyCount);
+    _registry.usedBy(state, who);
+    return _registry.explain(
+      state,
+      key: key,
+      by: who,
+      historyCount: historyCount,
+    );
   }
 
   @override
   Future<Map<String, Object?>> inspectCall(String id) async {
     try {
-      return _r.inspectCall(id, by: who);
+      return _registry.inspectCall(id, by: who);
     } on StateError catch (e) {
       throw NotPermitted(e.message);
     }
   }
 
   @override
-  int accessRevision(String word) => _r.accessRevision(word, by: who);
+  int accessRevision(String word) => _registry.accessRevision(word, by: who);
 
   @override
-  Stream<void> get catalogChanges => _r.catalogChanges.map((_) {});
+  Stream<void> get catalogChanges => _registry.catalogChanges.map((_) {});
 
   @override
   Stream<StateEvent<T>> watchEvents<T>(
@@ -390,19 +397,19 @@ final class LocalParticipant implements IRawParticipant {
     state,
     shape,
     key,
-    sequence: () => _r.seq,
+    sequence: () => _registry.seq,
     subscribe: (add, close) {
-      _r.checkRead(
+      _registry.checkRead(
         who,
         state,
         operation: AccessOperation.subscribe,
         cause: inReplyAs(who),
       );
-      final ticks = _r.ticks.listen(add, onDone: close);
-      final policy = _r.accessUpdatesFor(who).listen((words) {
+      final ticks = _registry.ticks.listen(add, onDone: close);
+      final policy = _registry.accessUpdatesFor(who).listen((words) {
         if (words.contains(state)) add(null);
       });
-      final catalog = _r.catalogChanges.listen((change) {
+      final catalog = _registry.catalogChanges.listen((change) {
         if (change case DescriptorRemoved(
           :final descriptor,
         ) when descriptor.name == state) {
@@ -416,15 +423,18 @@ final class LocalParticipant implements IRawParticipant {
   );
 
   @override
-  Stream<Object?> watch(String state, {String? key}) =>
-      _watchState<Object?>(state, () => _r.read(state, key: key), jsonEquals);
+  Stream<Object?> watch(String state, {String? key}) => _watchState<Object?>(
+    state,
+    () => _registry.read(state, key: key),
+    jsonEquals,
+  );
 
   Stream<T?> _watchState<T>(
     String state,
     T? Function() read,
     bool Function(T?, T?) equal,
   ) {
-    T? current() => _r.mayRead(who, state) ? read() : null;
+    T? current() => _registry.mayRead(who, state) ? read() : null;
     return Stream<(int, T?)>.multi((out) {
           void tell() => out.add((accessRevision(state), current()));
           final sub = _view
@@ -438,7 +448,7 @@ final class LocalParticipant implements IRawParticipant {
         .map(
           (event) =>
               event.$1 == accessRevision(state) &&
-                  _r.mayRead(who, state, asRole: WordRole.state)
+                  _registry.mayRead(who, state, asRole: WordRole.state)
               ? event.$2
               : current(),
         )
@@ -449,7 +459,7 @@ final class LocalParticipant implements IRawParticipant {
   Stream<T?> watchAs<T>(String state, Shape<T> shape, {String? key}) =>
       _watchState<T>(
         state,
-        () => _r.readAs(state, shape, key: key),
+        () => _registry.readAs(state, shape, key: key),
         (a, b) => a == null || b == null ? a == b : shape.equals(a, b),
       );
 
@@ -477,7 +487,7 @@ final class LocalParticipant implements IRawParticipant {
   }) {
     _live();
     final c = _as(cause);
-    return _r
+    return _registry
         .call(
           command,
           params,
@@ -499,7 +509,7 @@ final class LocalParticipant implements IRawParticipant {
     CancellationToken? cancel,
   }) {
     _live();
-    return _r
+    return _registry
         .callKept(
           command,
           Kept(params, shape),
@@ -532,11 +542,6 @@ final class LocalParticipant implements IRawParticipant {
               schemaOfWord(w),
       }, from);
 
-  /// What it told the registry it was built against, by word: the
-  /// schema's fingerprint and the package it came from.
-  final Map<String, (String, String?)> _built = {};
-  final List<IHandle> _builtHandles = [];
-
   void _builtAgainst(Map<String, Object?> schemas, String? from) {
     if (_disposed) return;
     final told = {
@@ -547,7 +552,7 @@ final class LocalParticipant implements IRawParticipant {
     for (final MapEntry(:key, :value) in told.entries) {
       _built[key] = (fingerprintOf(value), from);
     }
-    _builtHandles.add(_r.builtAgainst(who, told, from: from));
+    _builtHandles.add(_registry.builtAgainst(who, told, from: from));
   }
 
   void _forgetBuilt() {
@@ -586,7 +591,7 @@ final class LocalParticipant implements IRawParticipant {
         ),
       ),
     );
-    return _r.openStream(
+    return _registry.openStream(
       name,
       Kept(params, paramsShape),
       itemShape,
@@ -612,7 +617,7 @@ final class LocalParticipant implements IRawParticipant {
   }) {
     d = d.atTarget(who) as DataStreamDescriptor;
     _mayDefine(d);
-    final h = _r.defineStream(
+    final h = _registry.defineStream(
       access.dataStream(d),
       (call) => contextualStream(handler, call),
       whyNot: whyNot,
@@ -620,23 +625,24 @@ final class LocalParticipant implements IRawParticipant {
       item: item,
       input: input,
     );
-    _checked.add(d.name);
+    _availabilityChecks.add(d.name);
     _streams.add(d.name);
     return _keepDoing(() {
-      _checked.remove(d.name);
+      _availabilityChecks.remove(d.name);
       _streams.remove(d.name);
       h.dispose();
     });
   }
-
-  final Set<String> _streams = {};
 
   @override
   IStateHandle defineState(StateDescriptor d, {Shape<Object?>? shape}) {
     d = d.atTarget(who) as StateDescriptor;
     _mayDefine(d);
     return _keep(
-      _OwnState(this, _r.defineState(access.state(d), by: who, shape: shape)),
+      _OwnState(
+        this,
+        _registry.defineState(access.state(d), by: who, shape: shape),
+      ),
     );
   }
 
@@ -650,7 +656,7 @@ final class LocalParticipant implements IRawParticipant {
   }) {
     d = d.atTarget(who) as CommandDescriptor;
     _mayDefine(d);
-    final h = _r.defineCommand(
+    final h = _registry.defineCommand(
       d,
       serving(handler),
       whyNot: whyNot,
@@ -658,10 +664,10 @@ final class LocalParticipant implements IRawParticipant {
       returns: returns,
     );
     _commands.add(d.name);
-    if (whyNot != null) _checked.add(d.name);
+    if (whyNot != null) _availabilityChecks.add(d.name);
     return _keepDoing(() {
       _commands.remove(d.name);
-      _checked.remove(d.name);
+      _availabilityChecks.remove(d.name);
       h.dispose();
     });
   }
@@ -676,7 +682,7 @@ final class LocalParticipant implements IRawParticipant {
   }) {
     d = d.atTarget(who) as QueryDescriptor;
     _mayDefine(d);
-    final h = _r.defineQuery(
+    final h = _registry.defineQuery(
       d,
       serving(handler),
       whyNot: whyNot,
@@ -684,10 +690,10 @@ final class LocalParticipant implements IRawParticipant {
       returns: returns,
     );
     _commands.add(d.name);
-    if (whyNot != null) _checked.add(d.name);
+    if (whyNot != null) _availabilityChecks.add(d.name);
     return _keepDoing(() {
       _commands.remove(d.name);
-      _checked.remove(d.name);
+      _availabilityChecks.remove(d.name);
       h.dispose();
     });
   }
@@ -697,7 +703,10 @@ final class LocalParticipant implements IRawParticipant {
     d = d.atTarget(who) as FactDescriptor;
     _mayDefine(d);
     return _keep(
-      _OwnFact(this, _r.defineFact(access.fact(d), by: who, shape: shape)),
+      _OwnFact(
+        this,
+        _registry.defineFact(access.fact(d), by: who, shape: shape),
+      ),
     );
   }
 
@@ -716,7 +725,7 @@ final class LocalParticipant implements IRawParticipant {
   IHandle addGuard(String id, GuardCheck check) {
     _live();
     return _keepDoing(
-      _r
+      _registry
           .addGuard(
             guardId(id),
             (c) => _judges(c.command.name) ? check(c) : null,
@@ -734,7 +743,7 @@ final class LocalParticipant implements IRawParticipant {
   }) {
     _live();
     return _keepDoing(
-      _r
+      _registry
           .addAskedGuard(guardId(id), ask, timeout: timeout, judges: _judges)
           .dispose,
     );
@@ -746,24 +755,23 @@ final class LocalParticipant implements IRawParticipant {
     if (!_commands.contains(command) && !_streams.contains(command)) {
       throw NotPermitted('$command is not $who\'s command');
     }
-    _r.whyNotChanged(command);
+    _registry.whyNotChanged(command);
   }
 
   @override
   void whyNotMayHaveChanged() {
     if (_disposed) return;
-    for (final c in _checked) {
-      _r.whyNotChanged(c);
+    for (final c in _availabilityChecks) {
+      _registry.whyNotChanged(c);
     }
   }
 
   @override
-  void batch(void Function() writes) => undoingOnThrow(() => _r.batch(writes));
+  void batch(void Function() writes) =>
+      undoingOnThrow(() => _registry.batch(writes));
 
   @override
   Future<void> settle() => OwnerGroup.idle();
-
-  late final OwnerGroup _group = OwnerGroup(this);
 
   @override
   void sync() => _group.sync();
@@ -785,8 +793,8 @@ final class LocalParticipant implements IRawParticipant {
     if (_whole case final p?) {
       p._ofOwners.removeWhere((_, c) => c == this);
     } else {
-      _taken[_r]?.removeWhere((_, p) => p == this);
-      _alive[_r]?.remove(this);
+      _taken[_registry]?.removeWhere((_, p) => p == this);
+      _alive[_registry]?.remove(this);
     }
     cleanup.finish();
   }
@@ -794,8 +802,8 @@ final class LocalParticipant implements IRawParticipant {
 
 /// A state of a participant's: written as the participant only.
 final class _OwnState implements IStateHandle {
-  _OwnState(this._p, this._raw);
-  final LocalParticipant _p;
+  _OwnState(this._participant, this._raw);
+  final LocalParticipant _participant;
   final RawStateWriter _raw;
 
   @override
@@ -808,19 +816,19 @@ final class _OwnState implements IStateHandle {
   // when it went (an await answered after) is let go quietly.
   @override
   void set(Object? value, {String? key, Cause? cause}) {
-    if (_p._disposed) return;
-    _raw.set(value, key: key, cause: _p._as(cause));
+    if (_participant._disposed) return;
+    _raw.set(value, key: key, cause: _participant._as(cause));
   }
 
   @override
   void remove({String? key, Cause? cause}) {
-    if (_p._disposed) return;
-    _raw.remove(key: key, cause: _p._as(cause));
+    if (_participant._disposed) return;
+    _raw.remove(key: key, cause: _participant._as(cause));
   }
 
   @override
   void dispose() {
-    _p._handles.remove(this);
+    _participant._handles.remove(this);
     _raw.dispose();
   }
 }
@@ -828,8 +836,8 @@ final class _OwnState implements IStateHandle {
 /// A fact a participant says: as itself, or on behalf of another when its
 /// rights let it.
 final class _OwnFact implements IFactHandle {
-  _OwnFact(this._p, this._raw);
-  final LocalParticipant _p;
+  _OwnFact(this._participant, this._raw);
+  final LocalParticipant _participant;
   final RawFactSayer _raw;
 
   @override
@@ -840,7 +848,7 @@ final class _OwnFact implements IFactHandle {
 
   @override
   bool say(Object? payload, {String? id, Cause? cause}) {
-    final p = _p;
+    final p = _participant;
     if (p._disposed) return false;
     if (cause != null && cause.by != p.who && !p._wholeOf(cause.by)) {
       final check = p.rights.speakFor;
@@ -862,7 +870,7 @@ final class _OwnFact implements IFactHandle {
 
   @override
   void dispose() {
-    _p._handles.remove(this);
+    _participant._handles.remove(this);
     _raw.dispose();
   }
 }

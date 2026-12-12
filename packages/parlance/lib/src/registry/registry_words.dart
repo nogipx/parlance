@@ -55,9 +55,9 @@ abstract interface class IFactHandle implements IHandle {
 
 /// The only write handle of a state.
 final class RawStateWriter implements IStateHandle {
-  RawStateWriter._(this._r, this.descriptor, this.by, this.shape);
+  RawStateWriter._(this._registry, this.descriptor, this.by, this.shape);
 
-  final Registry _r;
+  final Registry _registry;
   @override
   final StateDescriptor descriptor;
 
@@ -75,7 +75,7 @@ final class RawStateWriter implements IStateHandle {
   @override
   void set(Object? value, {String? key, Cause? cause}) {
     _live();
-    _r._writeState(
+    _registry._writeState(
       descriptor,
       key,
       value,
@@ -88,7 +88,7 @@ final class RawStateWriter implements IStateHandle {
   @override
   void remove({String? key, Cause? cause}) {
     _live();
-    _r._removeState(descriptor, key, cause ?? Cause(by));
+    _registry._removeState(descriptor, key, cause ?? Cause(by));
   }
 
   void _live() {
@@ -99,14 +99,14 @@ final class RawStateWriter implements IStateHandle {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
-    _r._undefine(descriptor.name);
+    _registry._undefine(descriptor.name);
   }
 }
 
 /// The sayer of a fact.
 final class RawFactSayer implements IFactHandle {
   RawFactSayer._(
-    this._r,
+    this._registry,
     this.descriptor,
     this.by,
     this._sayer, {
@@ -114,7 +114,7 @@ final class RawFactSayer implements IFactHandle {
     this.shape,
   });
 
-  final Registry _r;
+  final Registry _registry;
   final LocalFactSayer<Object?> _sayer;
   @override
   final FactDescriptor descriptor;
@@ -134,7 +134,7 @@ final class RawFactSayer implements IFactHandle {
   @override
   bool say(Object? payload, {String? id, Cause? cause}) {
     if (_disposed) throw StateError('${descriptor.name} is gone');
-    return _r._say(
+    return _registry._say(
       descriptor,
       _sayer,
       payload,
@@ -149,19 +149,24 @@ final class RawFactSayer implements IFactHandle {
     if (_disposed) return;
     _disposed = true;
     _sayer.dispose();
-    if (definer) _r._undefine(descriptor.name);
+    if (definer) _registry._undefine(descriptor.name);
   }
 }
 
 final class _StateEntry {
   _StateEntry(this.descriptor, this.local, this.shape) : writer = local.claim();
+
   final StateDescriptor descriptor;
 
   /// How its values are checked, kept and told as JSON (SPEC §18).
   final Shape<Object?> shape;
 
-  /// The JSON last told of each key's value, beside the value it is of:
-  /// made when asked, once a value.
+  /// Its values by key, null for an unkeyed state; the registry is the
+  /// local state's only writer.
+  final LocalKeyedState<String?, Object?> local;
+  final LocalKeyedStateWriter<String?, Object?> writer;
+
+  // Cache the original value alongside its JSON for identity checks.
   final Map<String?, (Object?, Object?)> _json = {};
 
   /// The JSON of [kept], the value of [key].
@@ -174,11 +179,6 @@ final class _StateEntry {
     _json[key] = (kept, json);
     return json;
   }
-
-  /// Its values by key, null for an unkeyed state; the registry is the
-  /// local state's only writer.
-  final LocalKeyedState<String?, Object?> local;
-  final LocalKeyedStateWriter<String?, Object?> writer;
 }
 
 final class _CommandEntry {
@@ -198,17 +198,18 @@ final class _CommandEntry {
            returns != null && returns.keptAsIs ? returns : JsonValue(t),
        };
 
+  /// A command's or a query's: both are called through the same stages.
+  final CallableDescriptor descriptor;
+
   /// How its params and its answer are checked and kept (SPEC §18).
   final Shape<Object?> params;
   final Shape<Object?>? returns;
 
-  /// A command's or a query's: both are called through the same stages.
-  final CallableDescriptor descriptor;
-
-  bool get query => descriptor is QueryDescriptor;
   final LocalCommand<CommandCall, Object?> local;
   final IHandle serving;
   final WhyNot? whyNot;
+
+  bool get query => descriptor is QueryDescriptor;
 }
 
 final class _FactEntry {
@@ -224,23 +225,24 @@ final class _FactEntry {
 
 /// The recent facts of one name, and about how much they weigh.
 final class _RecentFacts {
-  final ListQueue<FactMessage> _q = ListQueue();
+  // Evict each fact and its weight together in insertion order.
+  final ListQueue<FactMessage> _facts = ListQueue();
   final ListQueue<int> _weights = ListQueue();
   int bytes = 0;
 
-  int get length => _q.length;
+  int get length => _facts.length;
 
   void add(FactMessage f, int weight) {
-    _q.add(f);
+    _facts.add(f);
     _weights.add(weight);
     bytes += weight;
   }
 
-  /// Drops the oldest, and answers it.
+  /// Evicts the oldest fact and subtracts its recorded weight.
   FactMessage removeFirst() {
     bytes -= _weights.removeFirst();
-    return _q.removeFirst();
+    return _facts.removeFirst();
   }
 
-  List<FactMessage> toList() => _q.toList();
+  List<FactMessage> toList() => _facts.toList();
 }

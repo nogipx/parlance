@@ -92,10 +92,13 @@ Stream<Object?> contextualStream(StreamHandler handler, StreamCall call) =>
 
 final class _ContextualStream extends Stream<Object?> {
   _ContextualStream(this.source, this.call);
+
   final Stream<Object?> source;
+  final StreamCall call;
+
   @override
   bool get isBroadcast => source.isBroadcast;
-  final StreamCall call;
+
   @override
   StreamSubscription<Object?> listen(
     void Function(Object?)? onData, {

@@ -91,26 +91,23 @@ final class CommandCall {
 
   final String id;
   final String command;
+  final Cause cause;
+
+  /// Signals cancellation or timeout. The handler may still finish later.
+  /// Pass this token to nested calls that should stop with the caller.
+  final CancellationToken expired;
 
   /// As the command keeps them (SPEC §18).
   final Kept _params;
 
-  /// The shape the answer is kept by, when the command keeps it as it is:
-  /// then the handler answers the Dart value, else its JSON.
+  /// A null shape means the handler returns JSON.
   final Shape<Object?>? _answers;
+  final LogSpanHandle? _span;
 
   /// Checked, with defaults filled; as JSON.
   Map<String, Object?> get params => _params.json! as Map<String, Object?>;
-  final Cause cause;
 
   Principal get by => cause.by;
-
-  /// Cancelled when the deadline passes or the caller cancels: it was
-  /// answered `timedOut` or `cancelled`. What the handler does after still
-  /// stands (and its end is recorded as late), so a handler that can stop
-  /// stops here (`expired.isCancelled`), and gives it on as `cancel:` to
-  /// what it calls in turn.
-  final CancellationToken expired;
 
   /// The cause of what the handler does on behalf of [by]: nested calls
   /// and writes. Its parent is this call.
@@ -122,7 +119,6 @@ final class CommandCall {
   /// keeping nothing; an event whose message or data costs something is
   /// built behind `span.isEnabled(level)`, false then.
   LogSpanHandle get span => _span ?? noSpan;
-  final LogSpanHandle? _span;
 }
 
 /// The params of [call] as [shape] has them: the value itself when the
@@ -145,13 +141,14 @@ final class PendingCall {
 
   final String id;
 
-  /// The command's, or the query's, descriptor.
+  /// Descriptor of the command or query under review.
   final CallableDescriptor command;
+
+  final Cause cause;
   final Kept _params;
 
   /// Its params, checked, as JSON: made when a guard reads them.
   Map<String, Object?> get params => _params.json! as Map<String, Object?>;
-  final Cause cause;
 
   Principal get by => cause.by;
 }

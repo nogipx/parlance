@@ -24,20 +24,21 @@ final class Journaling {
   final String epoch;
   final CallTraces _traces;
 
-  /// Synchronous: an entry is with its listeners as it happens, in order,
-  /// so a writer keeps all of it, however the registry goes after.
-  final StreamController<JournalEntry> _out = StreamController.broadcast(
-    sync: true,
-  );
-  int _n = 0;
+  // Synchronous delivery preserves commit order for journal writers.
+  final _out = StreamController<JournalEntry>.broadcast(sync: true);
+
+  int _entryNumber = 0;
+
   final Queue<(JournalEntry, int)> _pending = Queue();
   int _pendingBytes = 0;
   int _dropped = 0;
+
   bool _emitting = false;
   bool _closed = false;
 
   final Map<BoundedStreamBridge<JournalEntry>, StreamBridgeStats> _listeners =
       {};
+  final Set<Set<String>> _stateFilters = {};
 
   Stream<JournalEntry> get stream => Stream.multi((out) {
     if (_closed) {
@@ -69,8 +70,6 @@ final class Journaling {
     out.onResume = sub.resume;
     out.onCancel = sub.cancel;
   }, isBroadcast: true);
-
-  final Set<Set<String>> _stateFilters = {};
 
   /// Registers an independent-write capture filter for one recorder's lifetime.
   void Function() capture(Set<String> words) {
@@ -108,7 +107,7 @@ final class Journaling {
     Cause cause,
   ) {
     if (_closed || _out.isClosed) return;
-    final made = entry(++_n, _traces.traceOf(id, cause));
+    final made = entry(++_entryNumber, _traces.traceOf(id, cause));
     if (_emitting) {
       final bytes = made.retainedBytes;
       if (_pending.length >= 64 || _pendingBytes + bytes > (4 << 20)) {
@@ -134,14 +133,14 @@ final class Journaling {
         _dropped = 0;
         _out.add(
           JournalDiagnostic(
-            id: 'gap-$_n',
+            id: 'gap-$_entryNumber',
             word: 'parlance.capture',
             cause: const Cause(Principal.system),
             at: made.at,
             event: 'capture.gap',
             data: {'dropped': dropped},
             epoch: epoch,
-            n: ++_n,
+            n: ++_entryNumber,
           ),
         );
       }

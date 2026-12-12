@@ -23,6 +23,8 @@ final class WordUses {
   final bool Function(String name) _isWord;
   final int perWord;
   final Clock _clock;
+
+  // Usage by word, then by principal.
   final Map<String, Map<Principal, _Use>> _uses = {};
 
   /// The record of [by]'s use of [name]; null for a name no word is of.
