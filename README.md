@@ -10,7 +10,7 @@ Start with the [Dart tutorial](website/pages/quickstart.md), [build Field Notes]
 |---|---|
 | `packages/parlance` | The language: the registry, participants and owners, remote sessions. Its contract is `packages/parlance/skills/parlance-core`. |
 | `packages/parlance_generator` | Typed words from a vocabulary written once. |
-| `packages/parlance_links` | Reactions written as data, run by the participant that owns them. |
+| `packages/parlance_links` | Typed Dart reactions and JSON rules run with a participant’s permissions. |
 | `packages/parlance_journal` | The journal kept where it lasts, and read back. |
 | `packages/parlance_mcp` | Connect agents to running hosts and their logs. |
 | `apps/parlance_console` | Live host inspection and logs on macOS, plus journal playback on macOS and web. |

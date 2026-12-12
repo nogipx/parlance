@@ -1,6 +1,6 @@
 # Run Field Notes
 
-Build a notebook and a pin board that can evolve independently. A Flutter screen uses both. A rule pins each new note without help from the screen.
+Build a notebook and a pin board that can evolve independently. A Flutter screen uses both. A rule can pin new notes automatically.
 
 ## Try it first
 
@@ -9,7 +9,8 @@ Build a notebook and a pin board that can evolve independently. A Flutter screen
 1. Add **River crossing**, then **Camp site**. The second note has a gold pin and the label **Latest**.
 2. Pin **River crossing**. The pin moves, but **Latest** stays on **Camp site**. The board remembers two different things.
 3. Press **Clear pin**. It becomes unavailable. Both notes remain.
-4. Submit a few spaces. The app keeps your draft and shows why it was refused.
+4. Turn off **Auto-pin new notes** and add another note. It gets the **Latest** label and stays unpinned. Turn the switch back on to pin future additions.
+5. Submit a few spaces. The app keeps your draft and shows why it was refused.
 
 ## Run the same code locally
 
