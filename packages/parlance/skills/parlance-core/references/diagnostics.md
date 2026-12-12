@@ -30,8 +30,7 @@ Disposal clears retained data and diagnostic subscriptions. Paused journal
 listeners have bounded queues. Metadata-only serialization does not encode or decode native values.
 
 MCP and the viewer consume the same structured explanation and journal data.
-Participant inspection enforces its access policy. `parlance_links` is outside
-this change.
+Participant inspection enforces its access policy. For a trigger that produced no call, inspect [the automation rule](automation.md) first. A skipped event can leave no command in the journal.
 
 ## Tool API
 

@@ -1,11 +1,12 @@
 ---
 name: parlance-core
 description: >-
-  Write, change, review and test code that uses or extends the parlance package (package:parlance; libraries schema, app, testing and tools; agents in parlance_mcp): defining states, commands, queries, facts and typed streams with their access rules, owners that write their states, passing causes, who may call what and why a call was refused, remote sessions and MCP tools. Use whenever code imports package:parlance, touches packages/parlance, or a task asks why a command was refused, who wrote a state, or how to add something to the registry.
+  Write, review and test Dart and Flutter code using Parlance. Use for word schemas and generated clients, owners, permissions, causal diagnostics, remote sessions, MCP integration and cross-module automation with parlance_links. Applies to applications using package:parlance or package:parlance_links and to work on those packages.
 ---
 
 # parlance
 
+For cross-module reactions, typed rules, JSON automation and skipped runs, read [automation](references/automation.md).
 For discovery and routing, read [exact addresses](references/addressing.md).
 For registration, reserved identities, participant grants, publisher overrides and warnings, read [access policy](references/access.md).
 Use `host.participant` and `host.serve` for ordinary principals. For a reserved principal, use `host.registerParticipant` or `host.serveParticipant` with the host's identical `registrationAuthority` object. Set `host.setParticipantAccess(who, allowed: ...)` before registration when a guest needs a restricted first snapshot.
@@ -87,7 +88,7 @@ All current protocol features are mandatory; `requires:` may add application req
 
 ## Rules of the package
 
-- Imports go one way: `remote` and `owners` use `registry`; `participant` uses `registry` and the view interface (`view/view.dart`), never remote; `owners` use `participant` too. The registry uses rpc_dart's logger and selected subscription/buffer primitives from `package:rpc_dart/internal.dart`; endpoints, wire streaming and transport credits remain in `remote` and `testing`. Rules between states and commands (when this, call that) are the host's, built on this public API, not the package's. `test/boundaries_test.dart` holds this.
+- Imports go one way: `remote` and `owners` use `registry`; `participant` uses `registry` and the view interface (`view/view.dart`), never remote; `owners` use `participant` too. The registry uses rpc_dart's logger and selected subscription/buffer primitives from `package:rpc_dart/internal.dart`; endpoints, wire streaming and transport credits remain in `remote` and `testing`. Keep application rules in the host composition layer. The optional `parlance_links` package depends on the core. `test/boundaries_test.dart` holds this.
 - No words of any domain in `lib/` (the boundary test bans them); the host's vocabulary stays in the host.
 - Results are typed (`CallResult<R>`, `Explanation`); serialize at the edges.
 - `contract.g.dart` is generated: change `contract.dart`, then `fvm dart run build_runner build`.
