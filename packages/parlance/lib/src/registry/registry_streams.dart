@@ -86,6 +86,7 @@ final class _StreamEntry {
     StreamLease lease,
     StreamLimits limits,
     DataStreamStats stats,
+    int Function(int) checkWeight,
   ) {
     // Admission has verified that this word accepts input.
     final target = input!;
@@ -104,7 +105,7 @@ final class _StreamEntry {
       () => source.map(convert),
       limits: limits,
       stats: stats,
-      weigh: (value) => jsonWeight(target.toJson(value)),
+      weigh: (value) => checkWeight(jsonWeight(target.toJson(value))),
     );
   }
 
@@ -235,6 +236,7 @@ extension RegistryStreams on Registry {
   IHandle _reserveStream(
     _StreamEntry entry,
     StreamLease lease,
+    _StreamObservation observation,
     Principal reader,
     int? limit,
   ) {
@@ -246,10 +248,10 @@ extension RegistryStreams on Registry {
         'too many active stream subscriptions',
       );
     }
-    active.add(lease);
+    active.add(observation);
     entry.open.add(lease);
     return Disposer(() {
-      active.remove(lease);
+      active.remove(observation);
       if (active.isEmpty && identical(_streamReaders[reader], active)) {
         _streamReaders.remove(reader);
       }
@@ -275,6 +277,34 @@ extension RegistryStreams on Registry {
     final bounds = this.limits.streams.restrict(
       limits ?? StreamLimits.unbounded,
     );
+    final policy = this.limits.streamPolicy;
+    final outputBounds = bounds.restrict(
+      policy?.call(by.whole, name, input: false) ?? StreamLimits.unbounded,
+    );
+    final inputBounds = input == null
+        ? bounds
+        : bounds.restrict(
+            policy?.call(by.whole, name, input: true) ?? StreamLimits.unbounded,
+          );
+    final budgetBytes = this.limits.participantBufferBytes;
+    // The bridge updates pendingBytes synchronously after weighing each item.
+    // Read only this caller's live queues, including the opposite direction.
+    int checkWeight(int weight) {
+      if (budgetBytes == null) return weight;
+      var remaining = budgetBytes - weight;
+      for (final stream
+          in _streamReaders[by.whole] ?? const <_StreamObservation>{}) {
+        remaining -= stream.input.pendingBytes + stream.output.pendingBytes;
+      }
+      if (remaining < 0) {
+        throw const StreamFailure(
+          StreamFailureCode.resourceExhausted,
+          'participant stream buffer limit exceeded',
+        );
+      }
+      return weight;
+    }
+
     final lease = lifetime ?? StreamLease();
     IHandle? reservation;
     IHandle? cancelled;
@@ -318,8 +348,9 @@ extension RegistryStreams on Registry {
         reservation = _reserveStream(
           found,
           lease,
+          current,
           by.whole,
-          bounds.subscriptions,
+          outputBounds.restrict(inputBounds).subscriptions,
         );
         cancelled = cancel?.onCancel(lease.token.cancel);
         if (lease.token.isCancelled) throw lease.failure;
@@ -348,14 +379,21 @@ extension RegistryStreams on Registry {
           inputShape: found.input,
           input: input == null
               ? null
-              : found.bindInput(input, inputShape, lease, bounds, inputStats),
+              : found.bindInput(
+                  input,
+                  inputShape,
+                  lease,
+                  inputBounds,
+                  inputStats,
+                  checkWeight,
+                ),
         );
         return found.serve(call, itemShape);
       },
-      limits: bounds,
+      limits: outputBounds,
       stats: outputStats,
       pauseSource: true,
-      weigh: (x) => jsonWeight(itemShape.toJson(x)),
+      weigh: (x) => checkWeight(jsonWeight(itemShape.toJson(x))),
       cancel: lease.token,
       cancelFailure: () => lease.failure,
       onClosed: (items, bytes, error) {

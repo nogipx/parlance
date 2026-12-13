@@ -57,6 +57,8 @@ final class HostLimits {
     this.recentPerFact = 100,
     this.usersPerWord = 64,
     this.streams = const StreamLimits(),
+    this.streamPolicy,
+    this.participantBufferBytes,
   });
 
   /// A host that keeps nothing past what is now: no trail for `explain`,
@@ -99,6 +101,19 @@ final class HostLimits {
 
   /// Bounds on data streams, per participant and per subscription.
   final StreamLimits streams;
+
+  /// Additional per-word ceilings. Input flows from the caller to the owner.
+  /// This pure callback may only tighten host and session limits.
+  final StreamLimits? Function(
+    Principal caller,
+    String word, {
+    required bool input,
+  })?
+  streamPolicy;
+
+  /// Combined pending weight across both directions of all streams opened
+  /// by one participant. Null keeps independent stream budgets.
+  final int? participantBufferBytes;
 }
 
 /// The registry: the vocabulary, its values, calls, guards and the feed (SPEC §§5–12).
@@ -221,7 +236,7 @@ final class Registry {
   final Map<String, _FactEntry> _facts = {};
   final Map<String, _StreamEntry> _streams = {};
 
-  final Map<Principal, Set<StreamLease>> _streamReaders = {};
+  final Map<Principal, Set<_StreamObservation>> _streamReaders = {};
   final Map<String, StreamLease> _streamLeases = {};
   final Map<String, _StreamObservation> _activeStreams = {};
 
@@ -269,6 +284,8 @@ final class Registry {
             'inputBytes': s.input.bytes,
             'outputBytes': s.output.bytes,
             'pendingItems': s.input.pendingItems + s.output.pendingItems,
+            'inputPeakBytes': s.input.peakBytes,
+            'outputPeakBytes': s.output.peakBytes,
             'peakItems': s.input.peakItems + s.output.peakItems,
           },
         );

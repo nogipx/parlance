@@ -115,6 +115,15 @@ bounded queue and overflow fails explicitly. `HostLimits.streams` and
 `SessionLimits.streams` configure `StreamLimits` (subscription count, pending
 items/bytes and element size). Reopening can repeat work and cost.
 
+The host can cap the combined weight of pending input and output queues
+per caller with `HostLimits(participantBufferBytes: 4 << 20)`. This optional
+budget applies to the host registry. It excludes transport buffers, application
+objects and already delivered elements. Cancellation releases outstanding charges.
+Use `streamPolicy: (caller, word, {required input}) => ...` to return a stricter
+`StreamLimits` for one operation or null to inherit. Input flows from the
+caller to the owner. The host and session ceilings always apply. Keep this
+callback pure. Weights estimate JSON size, not actual bytes on the network.
+
 Client and bidi streams take one required positional `Stream<T>` plus named
 parameters. They use `callers`; server streams use `readers`. A client stream
 starts on invocation and returns `Future<R>` (or `Future<void>`); server and

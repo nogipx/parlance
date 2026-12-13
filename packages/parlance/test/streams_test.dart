@@ -157,6 +157,30 @@ Matcher failure(StreamFailureCode code) =>
     isA<StreamFailure>().having((e) => e.code, 'code', code);
 
 void main() {
+  test('shared budget is isolated by caller and released on cancel', () async {
+    final f = _Fixture(limits: const HostLimits(participantBufferBytes: 8));
+    addTearDown(f.close);
+    await f.start();
+    final pending = f.client.shared().listen((_) {});
+    while (!f.owner.sharedSource.hasListener) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    pending.pause();
+    f.owner.sharedSource.add(1);
+    await Future<void>.delayed(Duration.zero);
+    await expectLater(
+      f.client.numbers(start: 0),
+      emitsError(failure(StreamFailureCode.resourceExhausted)),
+    );
+    final other = IDataClient(
+      participant: f.host.participant(const Principal('other')),
+      target: const Principal('producer'),
+    );
+    expect(await other.numbers(start: 2, count: 1).single, 2);
+    await pending.cancel();
+    expect(await f.client.numbers(start: 3, count: 1).single, 3);
+  });
+
   for (final remoteOwner in [false, true]) {
     for (final remoteConsumer in [false, true]) {
       group('owner ${remoteOwner ? 'remote' : 'local'}, consumer '
@@ -499,6 +523,25 @@ void main() {
           await source.close();
         },
       );
+
+      test('word policies can tighten one direction only', () async {
+        final f = _Fixture(
+          limits: HostLimits(
+            streamPolicy: (caller, word, {required input}) =>
+                !input && word.endsWith('numbers')
+                ? const StreamLimits(elementBytes: 4)
+                : null,
+          ),
+        );
+        addTearDown(f.close);
+        await f.start(remoteConsumer: remote);
+        f.owner.source = (_, _) => Stream.value(123456789012345);
+        await expectLater(
+          f.client.numbers(start: 0),
+          emitsError(failure(StreamFailureCode.resourceExhausted)),
+        );
+        expect(await f.client.caller().single, isNotEmpty);
+      });
 
       test(
         'oversized elements fail explicitly and cancel the source',
