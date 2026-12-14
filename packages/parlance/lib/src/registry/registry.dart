@@ -31,6 +31,7 @@ export 'cancellation.dart' show CancellationToken;
 
 part 'registry_access.dart';
 part 'registry_calls.dart';
+part 'registry_retention.dart';
 part 'registry_diagnostics.dart';
 part 'registry_invocation.dart';
 part 'registry_raw.dart';
@@ -52,6 +53,9 @@ final class HostLimits {
   const HostLimits({
     this.dedupWindow = const Duration(minutes: 10),
     this.dedupLimit = 10000,
+    this.dedupBytes = 8 << 20,
+    this.historyBytes = 16 << 20,
+    this.retainWord,
     this.retainTicks = 1000,
     this.retainBytes = 4 << 20,
     this.recentPerFact = 100,
@@ -59,11 +63,12 @@ final class HostLimits {
     this.streams = const StreamLimits(),
     this.streamPolicy,
     this.participantBufferBytes,
-  });
+  }) : assert(dedupBytes == null || dedupBytes >= 0),
+       assert(historyBytes == null || historyBytes >= 0);
 
   /// A host that keeps nothing past what is now: no trail for `explain`,
-  /// no `recent` facts, and a feed that fell behind takes a snapshot. What
-  /// it does is the same; a retry of a call still gets its first answer.
+  /// no `recent` facts, and a feed that fell behind takes a snapshot.
+  /// The independent retry budget still applies.
   static const light = HostLimits(
     retainTicks: 0,
     retainBytes: 0,
@@ -71,7 +76,7 @@ final class HostLimits {
   );
 
   /// How long ids of calls and facts are remembered to drop repeats: a
-  /// retry of the same id gets the first answer.
+  /// retry receives the original answer while it remains cached.
   final Duration dedupWindow;
 
   /// How many ids of calls, and of facts, are remembered at most within
@@ -80,14 +85,28 @@ final class HostLimits {
   /// runs again.
   final int dedupLimit;
 
+  /// Maximum estimated weight of retry parameters and results. Null disables
+  /// the byte ceiling. Admission can refuse a new explicitly identified call.
+  /// Evicted replies leave a marker until ID expiry to prevent duplicate work.
+  final int? dedupBytes;
+
+  /// Aggregate estimated budget for replay, access history, recent facts,
+  /// call records and diagnostics. Null keeps only the per-store limits.
+  /// Current state, live work and retry records are separate.
+  final int? historyBytes;
+
+  /// Pure predicate for retaining the history of a word. False makes a
+  /// containing tick a replay boundary. Live delivery and retries are unchanged.
+  final bool Function(String word)? retainWord;
+
   /// How many ticks a feed can resume from. The history of access changes
   /// has the same limit, applied separately.
   final int retainTicks;
 
   /// About how many bytes each history keeps: the access changes, retained ticks,
   /// the call records, the recent facts of each name. Whichever bound comes
-  /// first, this or the count, drops the oldest, and the newest is always
-  /// kept, however big; a feed behind what is kept resumes from a snapshot.
+  /// first, this or the count, drops the oldest, and the newest is kept
+  /// subject to the aggregate budget and word policy; a feed behind what is kept resumes from a snapshot.
   /// Values are weighed as their JSON, roughly.
   final int retainBytes;
 
@@ -537,6 +556,16 @@ final class Registry {
   int _retainedBytes = 0;
 
   final Map<String, _RecentFacts> _recent = {};
+  final _history = LinkedHashMap<Object, int>.identity();
+  int _historyBytes = 0;
+
+  /// Estimated combined weight of the bounded history stores.
+  int get retainedHistoryBytes => _historyBytes;
+
+  /// Estimated weight of retry payloads, excluding lightweight ID markers.
+  int get retainedDedupBytes => _dedupBytes;
+
+  bool _keeps(String word) => limits.retainWord?.call(word) ?? true;
 
   /// The facts [_recent] keeps, by id: what a message follows from is
   /// found at once, however many facts are kept.
@@ -685,6 +714,11 @@ final class Registry {
   void _retainTick(LocalTick local, Tick tick) {
     int weigh(Object word, Object? value) =>
         value == null ? 8 : _shapeOf[word]!.weigh(value);
+    final replay =
+        limits.retainTicks > 0 &&
+        limits.historyBytes != 0 &&
+        tick.changes.every((c) => _keeps(c.state)) &&
+        tick.facts.every((f) => _keeps(f.fact));
     var weight = 0;
     final factWeights = <int>[];
     for (final change in local.changes) {
@@ -695,6 +729,10 @@ final class Registry {
       }
       // Reuse the previous weight when available.
       final at = (change.state, change.key);
+      if (!replay) {
+        _heldWeights.remove(at);
+        continue;
+      }
       final before =
           _heldWeights.remove(at) ?? weigh(change.state, change.previous);
       final now = weigh(change.state, change.value);
@@ -703,20 +741,26 @@ final class Registry {
     }
     for (final event in local.facts) {
       if (event.tag is! (String, Cause)) continue;
-      final bytes = weigh(event.fact, event.value);
+      final bytes =
+          replay || (limits.recentPerFact > 0 && _keeps(_names[event.fact]!))
+          ? weigh(event.fact, event.value)
+          : 0;
       factWeights.add(bytes);
       weight += bytes;
     }
     _retained.add((tick: tick, bytes: weight));
+    final charge = weight + 64 * (tick.changes.length + tick.facts.length);
+    _track(tick, charge);
     _retainedBytes += weight;
-    while (_retained.length > limits.retainTicks ||
-        (_retained.length > 1 && _retainedBytes > limits.retainBytes)) {
-      final dropped = _retained.removeFirst();
-      _retainedBytes -= dropped.bytes;
-      for (final change in dropped.tick.changes) {
-        _forgottenChanges.add((state: change.state, key: change.key));
-      }
+    // A feed must always have a contiguous suffix. Never replay a partial tick.
+    while (_retained.isNotEmpty &&
+        (!replay ||
+            !_fitsHistory(charge) ||
+            _retained.length > limits.retainTicks ||
+            (_retained.length > 1 && _retainedBytes > limits.retainBytes))) {
+      _dropTick();
     }
+    _trimHistory();
     _trimPolicyHistory();
     for (final (index, fact) in tick.facts.indexed) {
       _retainFact(fact, factWeights[index]);
@@ -724,17 +768,20 @@ final class Registry {
   }
 
   void _retainFact(FactMessage fact, int bytes) {
+    if (limits.recentPerFact <= 0 ||
+        !_keeps(fact.fact) ||
+        !_fitsHistory(bytes + 64)) {
+      return;
+    }
     final recent = _recent.putIfAbsent(fact.fact, _RecentFacts.new);
     recent.add(fact, bytes);
+    _track(fact, bytes + 64);
     _recentById[fact.id] = fact;
     while (recent.length > limits.recentPerFact ||
         (recent.length > 1 && recent.bytes > limits.retainBytes)) {
-      final dropped = recent.removeFirst();
-      // An ID can be reused after the dedup window.
-      if (identical(_recentById[dropped.id], dropped)) {
-        _recentById.remove(dropped.id);
-      }
+      _dropFact(fact.fact);
     }
+    _trimHistory();
   }
 
   // --- Reading ---------------------------------------------------------------
@@ -928,6 +975,8 @@ final class Registry {
   // --- Calls -----------------------------------------------------------------
 
   final LinkedHashMap<String, _SeenCall> _calls = LinkedHashMap();
+  final _completedRetries = <String>{};
+  int _dedupBytes = 0;
   final Map<String, _Guard> _guards = {};
 
   final _records = StreamController<CallRecord>.broadcast();
@@ -971,23 +1020,24 @@ final class Registry {
   /// too, until its handler ends.
   List<CallStarted> get running => List.unmodifiable(_running.values);
 
-  static int _callWeight(CallRecord r) =>
-      jsonWeight(r.params) +
-      (r.result is CallDone ? jsonWeight((r.result as CallDone).value) : 16);
-
   void _remember(CallRecord record) {
-    // A late end takes the place of the record of its timeout.
-    if (_recentCalls.remove(record.id) case final before?) {
-      _recentCallBytes -= _callWeight(before);
+    // Replace a timeout with its late result, including its accounting.
+    if (_recentCalls.containsKey(record.id)) _dropCall(record.id);
+    if (limits.retainTicks > 0 && _keeps(record.command)) {
+      final bytes = recordWeight(record);
+      if (_fitsHistory(bytes + 64)) {
+        _recentCalls[record.id] = record;
+        _recentCallBytes += bytes;
+        _track(record, bytes + 64);
+        while (_recentCalls.length > limits.retainTicks ||
+            (_recentCalls.length > 1 &&
+                _recentCallBytes > limits.retainBytes)) {
+          _dropCall(_recentCalls.keys.first);
+        }
+        _trimHistory();
+      }
     }
-    _recentCalls[record.id] = record;
-    _recentCallBytes += _callWeight(record);
     _journal.ended(record);
-    while (_recentCalls.length > limits.retainTicks ||
-        (_recentCalls.length > 1 && _recentCallBytes > limits.retainBytes)) {
-      final first = _recentCalls.keys.first;
-      _recentCallBytes -= _callWeight(_recentCalls.remove(first)!);
-    }
     _records.add(record);
   }
 
@@ -1102,7 +1152,11 @@ final class Registry {
     _pendingCalls.clear();
     _diagnostics.clear();
     _diagnosticBytes = 0;
+    _history.clear();
+    _historyBytes = 0;
     _calls.clear();
+    _completedRetries.clear();
+    _dedupBytes = 0;
     _recentCalls.clear();
     _recentCallBytes = 0;
     _retained.clear();

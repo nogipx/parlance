@@ -220,7 +220,7 @@ call(name, params, by: Principal, id?) → CallResult
 
 A call goes through these stages, in order; the first refusal ends it:
 
-1. **Dedup.** (Not for a query, §6.6.) A call whose id was seen within the dedup window returns the result of the first one; it is not run again. Clients retry with the same id. An id stands for one call: the same id with another command, params or principal is refused (`idConflict`), never answered another call's result. Only an id the caller gave is remembered (one the registry made is nobody's to retry with), and at most `dedupLimit` of them (10 000, the oldest going first; so too the ids of facts): a retry of one forgotten runs again.
+1. **Dedup.** (Not for a query, §6.6.) While an ID is remembered, the host reuses its first result when available. The separate `dedupBytes` budget (8 MiB by default) includes in-flight parameters and completed replies. New parameters that cannot fit are refused before dispatch. Evicted replies leave a marker that returns `unavailable` without executing again until ID expiry or count eviction. Clients retry with the same id. An id stands for one call: the same id with another command, params or principal is refused (`idConflict`), never answered another call's result. Only an id the caller gave is remembered (one the registry made is nobody's to retry with), and at most `dedupLimit` of them (10 000, the oldest going first; so too the ids of facts): a retry of one forgotten runs again.
 2. **Lookup.** Unknown command → `unknownCommand`.
 3. **Params.** Checked and filled with defaults → `invalidParams`.
 4. **Policy.** `callers` for the principal → `notPermitted`.
@@ -257,7 +257,7 @@ are not recorded (§6.6). Independent state writes are opt-in through
   of one ID are reported. Sequence holes and malformed lines are evidence gaps.
 - `parlance_journal` owns the file writer and readers. Capture controls use `n: 0`,
   describe coverage and omitted payloads, and do not pretend to be host events.
-  `payloads: false` removes values before native serialization. A missing value
+  `payloads: false` removes values before native serialization. The writer can also suppress values per address with `payloadsFor`. A missing value
   must not be displayed as a recorded null.
 - Logs and spans remain telemetry (§9.2). Journal entries link to them through
   `trace`, call ID and conversation; retained runtime history can expire sooner
@@ -292,7 +292,7 @@ feed(since?: (epoch, seq)) → Snapshot? then Tick, Tick, …
 
 - Without `since`, or with another epoch, or with a seq older than the retained ticks: first a **snapshot** (every state value, the catalog, the epoch and seq), then live ticks. A snapshot after a gap says `factsLost: true`.
 - With a seq still retained: the retained ticks after it, then live ticks, with no gap and no repeat. What each kind of message is promised across a drop: §14.1.
-- The registry retains the last ticks by count (default 1000) and the last facts per name (default 100) for `recent(name, n)` (none for an `n` of none or less), the call records as many as ticks; each of these histories also keeps no more than about `retainBytes` (default 4 MB) of values, weighed roughly as their JSON (a Dart value by its shape, as its JSON would weigh). Whichever bound comes first drops the oldest, but the newest of each history is kept however big, so a big value rewritten often is not held in every version. `explain` says when what it cannot find may be forgotten: `forgotten` (the last change), `trailCut` and `gap` (an incomplete causal path). `describe` tells the dedup window (`dedupWindowMs`): how long an id answers its first result.
+- The registry retains the last ticks by count (default 1000) and the last facts per name (default 100) for `recent(name, n)` (none for an `n` of none or less), the call records as many as ticks; each of these histories also keeps no more than about `retainBytes` (default 4 MB) of values, weighed roughly as their JSON (a Dart value by its shape, as its JSON would weigh). Whichever bound comes first drops the oldest, and the newest can exceed its individual store limit. The aggregate `historyBytes` limit (16 MiB by default) also covers access history and diagnostics, including newest entries. A false `retainWord(address)` excludes that word from history and invalidates replay through its entire tick. Live subscribers still receive the tick. Both aggregate byte limits accept null to opt out. `explain` says when what it cannot find may be forgotten: `forgotten` (the last change), `trailCut` and `gap` (an incomplete causal path). `describe` tells the dedup window (`dedupWindowMs`): the upper time bound on ID reuse.
 
 ## 17. Versions
 

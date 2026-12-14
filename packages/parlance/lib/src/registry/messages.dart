@@ -1414,19 +1414,10 @@ Map<String, Object?> _resultJson(CallResult<Object?> result, bool payloads) =>
 
 /// Weighs retained values in their native representation without encoding them.
 int journalEntryWeight(JournalEntry entry) {
-  int kept(Kept p) => p.shape?.weigh(p.value) ?? jsonWeight(p.value);
   int value(Shape<Object?>? shape, Object? v) =>
       v == null ? 8 : shape?.weigh(v) ?? jsonWeight(v);
-  int result(CallResult<Object?> r) => switch (r) {
-    _KeptDone(:final _kept) => entry.payloads ? kept(_kept) : 16,
-    CallDone(:final value) => entry.payloads ? jsonWeight(value) : 16,
-    CallFailed(:final error, :final stackTrace) =>
-      jsonWeight('$error') + jsonWeight(stackTrace?.toString()),
-    CallRefused(:final why, :final guard) =>
-      jsonWeight(why) + jsonWeight(guard),
-    CallLost(:final id, :final how) => jsonWeight(id) + jsonWeight(how),
-    CallTimedOut() || CallCancelled() => 16,
-  };
+  int result(CallResult<Object?> r) =>
+      resultWeight(r, payloads: entry.payloads);
   final base =
       256 +
       2 *
@@ -1435,9 +1426,10 @@ int journalEntryWeight(JournalEntry entry) {
               entry.cause.toJson().toString().length);
   return base +
       switch (entry) {
-        JournalStart(:final call) => entry.payloads ? kept(call._params) : 0,
+        JournalStart(:final call) =>
+          entry.payloads ? keptWeight(call._params) : 0,
         JournalEnd(:final call) =>
-          (entry.payloads ? kept(call._params) : 0) +
+          (entry.payloads ? keptWeight(call._params) : 0) +
               result(call.result) +
               (call.replyResult == null ? 0 : result(call.replyResult!)),
         JournalFact(:final fact) =>
@@ -1450,3 +1442,23 @@ int journalEntryWeight(JournalEntry entry) {
         JournalDiagnostic(:final data) => jsonWeight(data),
       };
 }
+
+/// Internal weight of a retained value without forcing its JSON cache.
+int keptWeight(Kept p) => p.shape?.weigh(p.value) ?? jsonWeight(p.value);
+
+/// Internal weight of both the eventual result and any early reply.
+int recordWeight(CallRecord record) =>
+    keptWeight(record._params) +
+    resultWeight(record.result) +
+    (record.replyResult == null ? 0 : resultWeight(record.replyResult!));
+
+/// Internal weight shared by the retry cache, history and journal.
+int resultWeight(CallResult<Object?> r, {bool payloads = true}) => switch (r) {
+  _KeptDone(:final _kept) => payloads ? keptWeight(_kept) : 16,
+  CallDone(:final value) => payloads ? jsonWeight(value) : 16,
+  CallFailed(:final error, :final stackTrace) =>
+    jsonWeight('$error') + jsonWeight(stackTrace?.toString()),
+  CallRefused(:final why, :final guard) => jsonWeight(why) + jsonWeight(guard),
+  CallLost(:final id, :final how) => jsonWeight(id) + jsonWeight(how),
+  CallTimedOut() || CallCancelled() => 16,
+};

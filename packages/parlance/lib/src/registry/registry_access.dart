@@ -113,6 +113,8 @@ extension on Registry {
     }
     _policyHistory.add(change);
     _policyBytes += change.bytes;
+    _track(change, change.bytes);
+    _trimHistory();
     _trimPolicyHistory();
     if (change.granted || change.before != null) _grants.add(change);
   }
@@ -125,10 +127,7 @@ extension on Registry {
         (_policyHistory.first.seq < oldestCursor ||
             _policyHistory.length > limits.retainTicks ||
             _policyBytes > limits.retainBytes)) {
-      final gone = _policyHistory.removeFirst();
-      _policyBytes -= gone.bytes;
-      if (gone.granted || gone.before != null) _forgottenPolicySeq = gone.seq;
-      _forgottenRevision = gone.revision;
+      _dropPolicy();
     }
   }
 

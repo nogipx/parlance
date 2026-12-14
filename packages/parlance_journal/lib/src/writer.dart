@@ -31,6 +31,7 @@ final class JournalWriter {
     required this.dir,
     this.keep = const Duration(days: 30),
     this.payloads = true,
+    this.payloadsFor,
     this.fsyncEvery = const Duration(milliseconds: 200),
     bool on = true,
     DateTime Function()? now,
@@ -48,6 +49,10 @@ final class JournalWriter {
 
   /// Whether values are written.
   final bool payloads;
+
+  /// Optional per-word filter evaluated before serialization. It can only
+  /// suppress values. Diagnostic entries never include user payloads.
+  final bool Function(String word)? payloadsFor;
 
   /// How far behind the last written entry making it durable may lag:
   /// an fsync at most this often, and always when the day turns or it
@@ -83,6 +88,7 @@ final class JournalWriter {
       data: {
         'recording': _capture,
         'payloads': payloads,
+        if (payloads && payloadsFor != null) 'filtered': true,
         'through': _lastN,
         'writeErrors': writeErrors,
         'calls': true,
@@ -196,7 +202,9 @@ final class JournalWriter {
       _epoch = e.epoch;
       _lastAt = e.at;
       _lastN = e.n;
-      final json = e.toJson(payloads: payloads);
+      final include =
+          payloads && e.payloads && (payloadsFor?.call(e.word) ?? true);
+      final json = e.toJson(payloads: include);
       _file!.writeStringSync('${jsonEncode(json)}\n');
       // Made durable at most fsyncEvery behind the last entry: an fsync
       // on every entry would make a burst of them (a fader dragged) wait

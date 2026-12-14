@@ -38,7 +38,10 @@ export 'src/registry/messages.dart'
         keptDone,
         keptAnswerOf,
         keptStarted,
-        keptRecord;
+        keptRecord,
+        keptWeight,
+        recordWeight,
+        resultWeight;
 export 'src/registry/registry.dart'
     hide
         Disposer,

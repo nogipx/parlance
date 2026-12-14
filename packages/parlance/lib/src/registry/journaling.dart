@@ -53,7 +53,10 @@ final class Journaling {
       deferStart: false,
       limits: const StreamBufferLimits(items: 64, bytes: 4 << 20),
       stats: stats,
-      weigh: (e) => e.retainedBytes,
+      // Synchronous delivery holds no queued reference. Only charge entries
+      // the bridge must actually retain, including large errors and refusals.
+      weigh: (e) =>
+          stats.paused || stats.pendingItems != 0 ? e.retainedBytes : 0,
       overflowError: () => const StreamFailure(
         StreamFailureCode.resourceExhausted,
         'journal listener exceeded its pending limit',

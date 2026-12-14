@@ -174,17 +174,25 @@ final class _AskedGuard extends _Guard {
 
 /// A call id seen within the dedup window, and the call it was given for.
 final class _SeenCall {
-  _SeenCall(this.at, this.command, this.params, this.by, this.result);
+  _SeenCall(
+    this.at,
+    this.command,
+    this.params,
+    this.by,
+    this.result,
+    this.bytes,
+  );
   final DateTime at;
   final String command;
-  final Kept params;
+  Kept? params;
   final Principal by;
   Future<CallResult<Object?>> result;
+  int bytes;
 
   bool matches(String command, Principal by, Kept params) =>
       this.command == command &&
       this.by == by &&
-      jsonEquals(this.params.json, params.json);
+      jsonEquals(this.params!.json, params.json);
 
   // A retry can stop waiting independently of the original handler.
   Future<CallResult<Object?>> wait(

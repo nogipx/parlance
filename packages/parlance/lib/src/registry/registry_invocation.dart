@@ -18,6 +18,7 @@ final class _Invocation {
     this.params,
     this.cause, {
     required this.record,
+    this.retry,
   }) : started = registry.clock.now(),
        ambiguous =
            registry._recentCalls.containsKey(id) ||
@@ -28,6 +29,7 @@ final class _Invocation {
   static final _cancelledMark = Object();
 
   final Registry registry;
+  final _SeenCall? retry;
   final String id;
   final String command;
   final Cause cause;
@@ -279,7 +281,10 @@ final class _Invocation {
         _finish(result, earlyReply: earlyReply);
       }),
     );
-    if (registry._calls[id] case final seen?) seen.result = lateResult;
+    if (retry case final seen? when identical(registry._calls[id], seen)) {
+      seen.result = lateResult;
+      registry._watchRetry(id, seen, lateResult, late: true);
+    }
     return reply;
   }
 

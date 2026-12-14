@@ -5,6 +5,8 @@
 /// and is persisted as is, so no codecs.
 library;
 
+import 'dart:collection';
+
 /// Whether [v] is a JSON value, all the way down.
 bool isJsonValue(Object? v) => switch (v) {
   null || bool() || String() => true,
@@ -22,11 +24,19 @@ Object? freezeJson(Object? v) => switch (v) {
   null || bool() || String() => v,
   num() when v.isFinite => v,
   List() => List<Object?>.unmodifiable(v.map(freezeJson)),
-  Map() => Map<String, Object?>.unmodifiable({
-    for (final e in v.entries) _stringKey(e.key): freezeJson(e.value),
-  }),
+  Map() => _freezeMap(v),
   _ => throw ArgumentError.value(v, 'value', 'not a JSON value'),
 };
+
+// Only this function owns the backing map. Wrapping it avoids a second
+// full copy and rehash of every nested object.
+Map<String, Object?> _freezeMap(Map<Object?, Object?> source) {
+  final copy = <String, Object?>{};
+  source.forEach((key, value) {
+    copy[_stringKey(key)] = freezeJson(value);
+  });
+  return UnmodifiableMapView(copy);
+}
 
 String _stringKey(Object? k) =>
     k is String ? k : throw ArgumentError.value(k, 'key', 'not a string');

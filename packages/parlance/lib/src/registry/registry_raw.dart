@@ -511,8 +511,8 @@ extension RawRegistry on Registry {
   IHandle? listenedBy(String word, Principal by) => _uses.listening(word, by);
 
   /// Calls [command] on behalf of [by] (SPEC §9). A repeated [id] within
-  /// the dedup window answers the first call's result without running it
-  /// again. A call made by a handler passes [cause]; without it,
+  /// the dedup window reuses its result or refuses an evicted reply
+  /// without dispatching again while its ID is still remembered. A call made by a handler passes [cause]; without it,
   /// the call starts a new chain. When [cancel] is cancelled first, the
   /// call answers `cancelled` ([CallCancelled]); cancelled already, it does
   /// not run.
@@ -547,22 +547,29 @@ extension RawRegistry on Registry {
     final callCause = _inConversation(cause ?? Cause(by));
     _converse(callId, command, callCause);
     final query = _commands[command]?.query ?? false;
-    Future<CallResult<Object?>> execute() => _Invocation(
+    Future<CallResult<Object?>> execute([_SeenCall? retry]) => _Invocation(
       this,
       callId,
       command,
       params,
       callCause,
       record: !query,
+      retry: retry,
     ).run(cancel);
 
     // Queries bypass retry tracking and may run inside another query.
     if (query) return execute();
     refuseInQuery('call $command');
     final now = clock.now();
-    _forget(_calls, (c) => c.at, now);
+    while (_calls.isNotEmpty &&
+        now.difference(_calls.values.first.at) >= limits.dedupWindow) {
+      _forgetRetry(_calls.keys.first);
+    }
     if (_calls[callId] case final seen?) {
       _decision(callId, command, callCause, 'retry', {'requested': command});
+      if (seen.params == null && seen.by == by && seen.command == command) {
+        return seen.result;
+      }
       if (!seen.matches(command, by, params)) {
         _decision(callId, command, callCause, 'idConflict');
         return Future.value(
@@ -587,32 +594,28 @@ extension RawRegistry on Registry {
       _decision(callId, command, callCause, 'reused');
       return seen.wait(_commands[command]?.descriptor.deadline, cancel);
     }
-    final result = execute();
-    if (id == null) return result;
-
-    // Only caller-supplied IDs can be retried.
-    final seen = _SeenCall(
-      now,
-      command,
-      params.shape == null ? Kept.json(freezeJson(params.json)) : params,
-      by,
-      result,
-    );
+    if (id == null || limits.dedupLimit <= 0) return execute();
+    final retained = params.shape == null
+        ? Kept.json(freezeJson(params.json))
+        : params;
+    final bytes = keptWeight(retained);
+    if (!_makeRetryRoom(bytes)) {
+      return Future.value(
+        const CallRefused(
+          Refusal.unavailable,
+          'Retry parameter budget exhausted before dispatch',
+        ),
+      );
+    }
+    // Reserve before dispatch so a reentrant retry sees the same future.
+    final first = Completer<CallResult<Object?>>();
+    final seen = _SeenCall(now, command, retained, by, first.future, bytes);
     _calls[callId] = seen;
-    if (_calls.length > limits.dedupLimit) _calls.remove(_calls.keys.first);
-
-    // Cancellation before dispatch frees the ID. After dispatch the handler
-    // replaces seen.result with its eventual answer, which retries must keep.
-    unawaited(
-      result.then((reply) {
-        if (reply is CallCancelled &&
-            identical(seen.result, result) &&
-            identical(_calls[callId], seen)) {
-          _calls.remove(callId);
-        }
-      }),
-    );
-    return result;
+    _dedupBytes += bytes;
+    if (_calls.length > limits.dedupLimit) _forgetRetry(_calls.keys.first);
+    _watchRetry(callId, seen, first.future);
+    first.complete(execute(seen));
+    return first.future;
   }
 
   /// Adds a guard (SPEC §10), asked for every call in the order guards

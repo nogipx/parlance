@@ -219,15 +219,17 @@ extension on Registry {
       n: 0,
     );
     final budget = limits.retainBytes.clamp(0, 256 << 10);
-    if (limits.retainTicks > 0 && budget > 0) {
+    if (limits.retainTicks > 0 && budget > 0 && _keeps(word)) {
       final bytes = e.retainedBytes;
-      if (bytes <= budget) {
+      if (bytes <= budget && _fitsHistory(bytes)) {
         _diagnostics.add(e);
         _diagnosticBytes += bytes;
+        _track(e, bytes);
         while (_diagnostics.length > limits.retainTicks ||
             _diagnosticBytes > budget) {
-          _diagnosticBytes -= _diagnostics.removeFirst().retainedBytes;
+          _dropDiagnostic();
         }
+        _trimHistory();
       }
     }
     _journal.diagnostic(e);

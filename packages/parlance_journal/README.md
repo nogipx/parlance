@@ -17,6 +17,12 @@ newer build.
 
 - `JournalWriter(registry.journal, dir: directory)` writes the stream; close it
   when capture ends. `payloads: false` omits native values before serialization.
+  For selective capture pass `payloadsFor: (word) => word != 'house/clip.body'`.
+  This filter can only remove payloads. Each affected entry carries
+  `payloads: false`. Error text and diagnostic metadata can still be present.
+  Immediate delivery bypasses the paused listener budget (64 entries, 4 MiB).
+  Full capture still serializes and writes synchronously on the calling isolate.
+  Choose metadata capture for high-frequency large documents.
 - Capture controls state when recording was active and whether values were
   omitted. `onIssue` reports malformed input and sequence gaps.
 - `of`, `pathTo`, `conversation` and `tree` accept `epoch` and reject ambiguous

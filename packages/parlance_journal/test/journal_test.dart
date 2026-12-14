@@ -78,6 +78,75 @@ void main() {
   setUp(() => dir = Directory.systemTemp.createTempSync('journal'));
   tearDown(() => dir.deleteSync(recursive: true));
 
+  for (final enabled in [false, true]) {
+    test('word filter can only reduce capture, payloads=$enabled', () async {
+      final host = Host();
+      addTearDown(host.dispose);
+      final writer = JournalWriter(
+        host.registry.journal,
+        dir: dir,
+        payloads: enabled,
+        payloadsFor: (word) => word == 'house/clip.title',
+      );
+      final p = host
+          .participant(house, vocabularies: [const WordSet.open('clip')])
+          .raw;
+      for (final name in ['body', 'title']) {
+        p
+            .defineFact(
+              FactDescriptor('house/clip.$name', type: const TextType()),
+            )
+            .say('value-$name');
+      }
+      await writer.close();
+      final entries = JournalReader(
+        dir,
+      ).entries().whereType<JournalFact>().toList();
+      expect(entries, hasLength(2));
+      expect(entries.first.payloads, isFalse);
+      expect(entries.last.payloads, enabled);
+      expect(entries.last.fact.payload, enabled ? 'value-title' : null);
+      expect(
+        JournalReader(dir).files.single.readAsStringSync(),
+        isNot(contains('value-body')),
+      );
+    });
+  }
+
+  for (final payloads in [false, true]) {
+    test(
+      'immediate writer survives a large replacement, payloads=$payloads',
+      () async {
+        final host = Host();
+        addTearDown(host.dispose);
+        final r = host.registry;
+        final w = JournalWriter(r.journal, dir: dir, payloads: payloads);
+        final capture = r.captureStateWrites(['house/clip.body']);
+        final state = host
+            .participant(house, vocabularies: [const WordSet.open('clip')])
+            .raw
+            .defineState(
+              StateDescriptor('house/clip.body', type: const TextType()),
+            );
+        state.set('a' * (2300 * 1024));
+        state.set('b' * (2300 * 1024));
+        state.set('last');
+        expect(w.on, isTrue);
+        expect(w.writeErrors, 0);
+        capture.dispose();
+        await w.close();
+        final writes = JournalReader(
+          dir,
+        ).entries().whereType<JournalWrite>().toList();
+        expect(writes, hasLength(3));
+        expect(writes.last.change.value, payloads ? 'last' : null);
+        if (!payloads) {
+          expect(JournalReader(dir).files.single.lengthSync(), lessThan(8192));
+        }
+      },
+    );
+  }
+
   test('a conversation written as it happened is read back whole, in '
       'order', () async {
     final s = House();

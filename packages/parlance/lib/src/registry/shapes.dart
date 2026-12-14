@@ -86,10 +86,19 @@ final class JsonValue extends Shape<Object?> {
   Object? fromJson(Object? json) => json;
 
   @override
-  Object? check(Object? value, {Object? was}) =>
-      was != null && identical(value, was)
-      ? value
-      : _keepJson(type.check(value));
+  Object? check(Object? value, {Object? was}) {
+    if (was != null && identical(value, was)) return value;
+    // Freezing already validates every JSON leaf. AnyType has no defaults
+    // or other constraints, so a separate validation walk is redundant.
+    if (type is AnyType) {
+      try {
+        return freezeJson(value);
+      } on ArgumentError {
+        throw const TypeMismatch('', 'not a JSON value');
+      }
+    }
+    return _keepJson(type.check(value));
+  }
 
   @override
   bool equals(Object? a, Object? b) => jsonEquals(a, b);

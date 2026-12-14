@@ -106,6 +106,42 @@ handlers; static alternatives use enums.
 
 Many consumers of one value that changes: a state. One asker's answer to its own params: a query. Anything that changes the world: a command.
 
+### Large values and retention
+
+Keep the current selection or a document revision in state. Use an indexed
+query for a screenful of rows and a data stream for a long transfer. Stream
+items bypass replay history, command deduplication and the journal.
+
+```dart
+final host = Host(limits: HostLimits(
+  historyBytes: 16 << 20,
+  dedupBytes: 8 << 20,
+  retainWord: (word) => word != 'house/clip.preview',
+));
+```
+
+These byte settings show the defaults. Set either to `null` to remove that
+aggregate ceiling. The per-store limits still apply. The numbers estimate
+retained values. They exclude live state, in-flight work, ID metadata and
+transport queues. A fact referenced in both replay and recent history counts
+towards both. Tools can inspect `registry.retainedHistoryBytes` and
+`registry.retainedDedupBytes`.
+
+- History evicts oldest entries across replay, permissions, recent facts,
+  completed calls and diagnostics. A word excluded by the pure predicate
+  still reaches live subscribers. Its entire batch creates a replay gap.
+  Clients behind that gap resume with a snapshot.
+- Explicit command IDs have a separate retry budget, even with
+  `HostLimits.light`. If parameters cannot fit, the host refuses the call
+  before dispatch. If a reply is evicted, the caller still gets the initial
+  result. Further attempts with that ID receive `Refusal.unavailable` until
+  ID expiry or count eviction. Reconcile the operation before retrying with
+  a new ID. Applications requiring durable idempotency must store it themselves.
+- File recording is independent. Use `JournalWriter(payloads: false, ...)`
+  for metadata or `payloadsFor` to omit individual words from full capture.
+
+### Data streams
+
 A **serverStream** is a lazy `Stream<T>` provided by its owner on each subscription.
 The owner decides whether to share a source or create separate work. It may be
 finite or continuous; Parlance keeps no last element or history, and does not
