@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.4
+
+- Bound retained history and explicit-ID retry data independently. The default estimated budgets are 16 MiB and 8 MiB. Hosts can tune each limit or exclude high-volume words from replay.
+- Limit pending stream data per participant and allow stricter per-operation limits to prevent one slow consumer from exhausting the shared budget.
+- Reduce copying of frozen JSON values and skip payload work for metadata-only journal consumers.
+
 ## 0.4.3
 
 - Add `IRawParticipant.watchEvents` to the tools API. Local and remote state observers receive each write with its identity and cause, separate from snapshots.

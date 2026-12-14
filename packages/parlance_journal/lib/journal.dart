@@ -6,3 +6,7 @@ library;
 
 export 'src/journal.dart';
 export 'src/tree.dart';
+
+export 'src/capture.dart'
+    show JournalCapture, CaptureStats, MemoryJournal, JournalSnapshot;
+export 'src/batch.dart';

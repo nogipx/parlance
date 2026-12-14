@@ -16,3 +16,21 @@ List<(String, File)> journalFiles(Directory dir) {
         (m.group(1)!, f),
   ]..sort((a, b) => a.$1.compareTo(b.$1));
 }
+
+/// [f] to append to, its last line ended if it was cut short (the app
+/// stopped while writing it): the next entry is a line of its own.
+RandomAccessFile openJournalFile(File f) {
+  f.parent.createSync(recursive: true);
+  final file = f.openSync(mode: FileMode.append);
+  try {
+    final length = file.lengthSync();
+    if (length > 0) {
+      file.setPositionSync(length - 1);
+      if (file.readByteSync() != 0x0A) file.writeByteSync(0x0A);
+    }
+  } catch (_) {
+    file.closeSync();
+    rethrow;
+  }
+  return file;
+}

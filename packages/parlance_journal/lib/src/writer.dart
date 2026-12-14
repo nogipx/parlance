@@ -191,7 +191,7 @@ final class JournalWriter {
         // Closed and forgotten first: a file that would not open is
         // opened again with the next entry, not the closed one kept.
         _closeFile();
-        _file = _open(_path = File('${dir.path}/${fileOfDay(day)}'));
+        _file = openJournalFile(_path = File('${dir.path}/${fileOfDay(day)}'));
         _day = day;
         _fsynced = null;
         _epoch = e.epoch;
@@ -220,24 +220,6 @@ final class JournalWriter {
       _onError(err, st);
     }
     if (turned) _prune(e.at);
-  }
-
-  /// [f] to append to, its last line ended if it was cut short (the app
-  /// stopped while writing it): the next entry is a line of its own.
-  RandomAccessFile _open(File f) {
-    dir.createSync(recursive: true);
-    final file = f.openSync(mode: FileMode.append);
-    try {
-      final length = file.lengthSync();
-      if (length > 0) {
-        file.setPositionSync(length - 1);
-        if (file.readByteSync() != 0x0A) file.writeByteSync(0x0A);
-      }
-    } catch (_) {
-      file.closeSync();
-      rethrow;
-    }
-    return file;
   }
 
   void _prune(DateTime now) {

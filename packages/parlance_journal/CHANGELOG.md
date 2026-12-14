@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1
+
+- Require parlance 0.4.4 so large state replacements reach active recorders without exhausting the paused listener budget.
+- Support selective payload capture with the synchronous writer. Existing synchronous recordings keep their previous defaults.
+- Add portable bounded snapshots and ordered batch delivery with capture policies, application context and loss counters.
+- Add an optional native isolate writer with daily rotation and a disk budget.
+
 ## 0.3.0
 
 - Require parlance 0.4.0 after removal of legacy runtime APIs and protocol modes.
