@@ -255,7 +255,15 @@ are not recorded (§6.6). Independent state writes are opt-in through
 - Entries carry `epoch`, sequence `n`, `kind`, `id`, `cause`, `word`, conversation,
   origin and optional trace. Reader identity is `(epoch, id)`; ambiguous executions
   of one ID are reported. Sequence holes and malformed lines are evidence gaps.
-- `parlance_journal` owns the file writer and readers. Capture controls use `n: 0`,
+- Choose a `parlance_journal` recorder before starting work. `MemoryJournal`
+  evicts oldest entries for bounded snapshots. `BatchJournal` delivers ordered
+  batches to an application sink on VM and web. `AsyncJournalWriter` uses a
+  native isolate for JSONL files. These three omit payloads by default.
+  Each defaults to 2,000 entries and 2 MiB of estimated JSON. Batch queues
+  include pending acknowledgements and drop new arrivals on saturation.
+  Await close and check stats for losses. Use application transactions for
+  business records that must survive a crash.
+- Synchronous `JournalWriter` includes payloads by default. Its controls use `n: 0`,
   describe coverage and omitted payloads, and do not pretend to be host events.
   `payloads: false` removes values before native serialization. The writer can also suppress values per address with `payloadsFor`. A missing value
   must not be displayed as a recorded null.

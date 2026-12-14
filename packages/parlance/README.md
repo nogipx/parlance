@@ -137,8 +137,12 @@ towards both. Tools can inspect `registry.retainedHistoryBytes` and
   result. Further attempts with that ID receive `Refusal.unavailable` until
   ID expiry or count eviction. Reconcile the operation before retrying with
   a new ID. Applications requiring durable idempotency must store it themselves.
-- File recording is independent. Use `JournalWriter(payloads: false, ...)`
-  for metadata or `payloadsFor` to omit individual words from full capture.
+- Recording is independent of host retention. Attach a recorder from
+  [parlance_journal](https://pub.dev/packages/parlance_journal) before the
+  operation. Use `MemoryJournal` for recent context, `BatchJournal` for an
+  application sink on any platform, or `AsyncJournalWriter` for native files.
+  These omit payloads by default. The synchronous `JournalWriter` records
+  values by default. Pass `payloads: false` for metadata only.
 
 ### Data streams
 

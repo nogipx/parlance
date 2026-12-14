@@ -94,6 +94,10 @@ final policy = JournalCapture(
 );
 ```
 
+Use `context: (entry) => {'build': buildId}` in `JournalCapture` to label
+rows. The recorder freezes the context before calling `redact`. Read it from
+the snapshot or raw JSON. Typed journal replay ignores this extension.
+
 Pass `capture: policy` to the ring, the batch recorder or the async writer.
 Preserve kind, epoch, sequence and a readable entry shape. For a custom
 recorder call `policy.project(entry)` directly. Filtered entries leave

@@ -17,7 +17,7 @@ The release-line compatibility policy covers schema and app. Before 1.0, a new m
 
 - [parlance_generator](https://pub.dev/packages/parlance_generator) generates typed Dart parts using build_runner.
 - [parlance_links](https://pub.dev/packages/parlance_links) runs [typed Dart reactions](automation.md) and JSON rules with a participant’s permissions.
-- [parlance_journal](https://pub.dev/packages/parlance_journal) records and reads journal entries.
+- [parlance_journal](https://pub.dev/packages/parlance_journal) captures [recent context](diagnostics.md), delivers batches on VM and web, and records native JSONL files.
 - [parlance_mcp](https://pub.dev/packages/parlance_mcp) exposes inspection tools to agents.
 - [Parlance Console](https://github.com/nogipx/parlance/tree/main/apps/parlance_console) inspects hosts and opens journal recordings.
 
